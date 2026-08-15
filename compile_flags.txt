@@ -1,0 +1,8 @@
+-Isrc/include
+-Isrc/boot/efi
+-ffreestanding
+-nostdlib
+-mno-red-zone
+-fshort-wchar
+-target
+x86_64-w64-mingw32
