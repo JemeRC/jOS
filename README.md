@@ -119,6 +119,7 @@ A unified ```Makefile``` is provided to easily build, test and debug the OS acro
 |`make debug-bios-64`   |Debug the 64-bit Legacy BIOS Version   |
 |`make debug-arm64`     |Debug the Bare-Metal ARM64 Version     |
 |`make debug-riscv64`   |Debug the Bare-Metal RISC-V Version    |
+
 These will halt reboot/shutdown sequences and output a detailed CPU interrupt log into the `debug/` directory.
 
 ## License
