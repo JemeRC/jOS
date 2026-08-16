@@ -1,7 +1,9 @@
 ; File: ./src/boot/bios/stage1.asm
 ; ==============================================================================
 ; jOS Stage 1 Bootloader (FAT32 VBR)
-; Target: x86 BIOS (16-bit Real Mode)
+; Target:      x86 BIOS (16-bit Real Mode)
+; Description: Volume Boot Record code; parses FAT32 root directory to locate,
+;              load, and jump to Stage 2 binary.
 ; ==============================================================================
 
 [org 0x7C00]                  ; Set origin address to 0x7C00 (standard BIOS boot location)
@@ -122,7 +124,7 @@ stage2_found:
     add eax, [data_start_lba]       ; Add Data Region start LBA to get file LBA
 
     ; 7. Load Stage 2 into RAM at physical address 0x0000:0x7E00
-    mov cx, 4                       ; Load sectors count to read
+    mov cx, 64                      ; Load sectors count to read
     mov bx, 0x7E00                  ; Set destination offset to 0x7E00
     mov dx, 0x0000                  ; Set destination segment to 0x0000
     mov es, dx                      ; Store segment address in ES register
