@@ -8,7 +8,7 @@
 # ==============================================================================
 SOURCE_DIR       = src
 BUILD_DIR        = build
-DEBUG_DIR		 = debug
+DEBUG_DIR        = debug
 INCLUDE_DIR      = $(SOURCE_DIR)/include
 
 # ==============================================================================
@@ -19,20 +19,24 @@ KRNL32_ELF_NAME = 'KRNL32  ELF'
 KRNL64_ELF_NAME = 'KRNL64  ELF'
 
 # ==============================================================================
-# TOOLCHAINS & COMPILATION FLAGS
+# TOOLCHAINS & COMPILATION FLAGS (LLVM / Clang + LLD)
 # ==============================================================================
 
 # --- Bare-Metal UEFI Bootloader Toolchain (x86_64 / AMD64) ---
-COMPILER_EFI           = x86_64-w64-mingw32-gcc
-COMPILER_FLAGS_EFI     = -ffreestanding -mno-red-zone -fshort-wchar -Wall \
+COMPILER_EFI           = clang
+LINKER_EFI             = lld-link
+COMPILER_FLAGS_EFI     = --target=x86_64-unknown-windows -ffreestanding -mno-red-zone -fshort-wchar \
+                         -mno-stack-arg-probe -Wall \
                          -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/boot/efi
-LINKER_FLAGS_EFI       = -nostdlib -Wl,--subsystem,10 -e efi_main
+LINKER_FLAGS_EFI       = -subsystem:efi_application -entry:efi_main -nodefaultlib
 
 # --- Bare-Metal UEFI Bootloader Toolchain (AArch64 / ARM64) ---
-COMPILER_EFI_AA64       = /opt/llvm-mingw/bin/aarch64-w64-mingw32-clang
-COMPILER_FLAGS_EFI_AA64 = -ffreestanding -fshort-wchar -Wall -mgeneral-regs-only -mno-implicit-float\
+COMPILER_EFI_AA64       = clang
+LINKER_EFI_AA64         = lld-link
+COMPILER_FLAGS_EFI_AA64 = --target=aarch64-unknown-windows -ffreestanding -fshort-wchar \
+                          -mno-stack-arg-probe -mgeneral-regs-only -mno-implicit-float -Wall \
                           -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/boot/efi
-LINKER_FLAGS_EFI_AA64   = -nostdlib -Wl,--subsystem,efi_application -Wl,--entry,efi_main
+LINKER_FLAGS_EFI_AA64   = -subsystem:efi_application -entry:efi_main -nodefaultlib
 
 # --- BIOS Bootloader Toolchain (x86_64 / AMD64 and i386) ---
 ASSEMBLER_BIOS         = nasm
@@ -64,29 +68,29 @@ LINKER_FLAGS_RISCV64        = -m elf64lriscv -T $(SOURCE_DIR)/boot/riscv64/linke
 KERNEL_LINKER_FLAGS_RISCV64 = -m elf64lriscv -T $(SOURCE_DIR)/kernel/linker_riscv64.ld
 
 # --- UEFI Kernel Toolchain (x86_64 / AMD64) ---
-COMPILER_EFI_KERNEL    = x86_64-elf-gcc
-LINKER_EFI_KERNEL      = x86_64-elf-ld
-COMPILER_FLAGS_EFI_KERNEL = -g -ffreestanding -m64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+COMPILER_EFI_KERNEL       = clang
+LINKER_EFI_KERNEL         = ld.lld
+COMPILER_FLAGS_EFI_KERNEL = --target=x86_64-none-elf -g -ffreestanding -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
                             -Wall -I$(INCLUDE_DIR)
 LINKER_FLAGS_EFI_KERNEL   = -m elf_x86_64 -T $(SOURCE_DIR)/kernel/linker_64.ld
 
 # --- UEFI Kernel Toolchain (AArch64 / ARM64) ---
-COMPILER_EFI_KERNEL_AA64 = clang
-LINKER_EFI_KERNEL_AA64   = ld.lld
+COMPILER_EFI_KERNEL_AA64       = clang
+LINKER_EFI_KERNEL_AA64         = ld.lld
 COMPILER_FLAGS_EFI_KERNEL_AA64 = --target=aarch64-none-elf -g -ffreestanding -mgeneral-regs-only -mno-implicit-float \
                                  -Wall -I$(INCLUDE_DIR)
 LINKER_FLAGS_EFI_KERNEL_AA64   = -m aarch64elf -T $(SOURCE_DIR)/kernel/linker_aa64.ld
 
 # --- BIOS Kernel Toolchains (i386) ---
-COMPILER_BIOS_32       = i686-elf-gcc
-LINKER_BIOS_32         = i686-elf-ld
-COMPILER_FLAGS_BIOS_32 = -g -ffreestanding -m32 -Wall -I$(INCLUDE_DIR)
+COMPILER_BIOS_32       = clang
+LINKER_BIOS_32         = ld.lld
+COMPILER_FLAGS_BIOS_32 = --target=i686-none-elf -g -ffreestanding -Wall -I$(INCLUDE_DIR)
 LINKER_FLAGS_BIOS_32   = -m elf_i386 -T $(SOURCE_DIR)/kernel/linker_32.ld
 
 # --- BIOS Kernel Toolchains (x86_64 / AMD64) ---
-COMPILER_BIOS_64       = x86_64-elf-gcc
-LINKER_BIOS_64         = x86_64-elf-ld
-COMPILER_FLAGS_BIOS_64 = -g -ffreestanding -m64 -mno-red-zone -fno-pie -Wall -I$(INCLUDE_DIR)
+COMPILER_BIOS_64       = clang
+LINKER_BIOS_64         = ld.lld
+COMPILER_FLAGS_BIOS_64 = --target=x86_64-none-elf -g -ffreestanding -mno-red-zone -fno-pie -Wall -I$(INCLUDE_DIR)
 LINKER_FLAGS_BIOS_64   = -m elf_x86_64 -T $(SOURCE_DIR)/kernel/linker_64.ld
 
 # ==============================================================================
@@ -147,8 +151,11 @@ all: efi efi-aa64 bios-32 bios-64 arm64 riscv64
 efi: BUILD_DIR_Setup $(BUILD_DIR)/disk_efi.img
 	@echo "> jOS UEFI (x86_64) Build Complete!"
 
-$(BUILD_DIR)/BOOTX64.EFI: $(SOURCE_DIR)/boot/efi/efi_main.c
-	@$(COMPILER_EFI) $(COMPILER_FLAGS_EFI) $(LINKER_FLAGS_EFI) $< -o $@
+$(BUILD_DIR)/efi_main_x64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
+	@$(COMPILER_EFI) $(COMPILER_FLAGS_EFI) -c $< -o $@
+
+$(BUILD_DIR)/BOOTX64.EFI: $(BUILD_DIR)/efi_main_x64.obj
+	@$(LINKER_EFI) $(LINKER_FLAGS_EFI) -out:$@ $^
 
 $(BUILD_DIR)/kernel_efi.o: $(SOURCE_DIR)/kernel/kernel.c
 	@$(COMPILER_EFI_KERNEL) $(COMPILER_FLAGS_EFI_KERNEL) -c $< -o $@
@@ -181,8 +188,11 @@ debug-efi: efi
 efi-aa64: BUILD_DIR_Setup $(BUILD_DIR)/disk_efi_aa64.img
 	@echo "> jOS UEFI (AArch64) Build Complete!"
 
-$(BUILD_DIR)/BOOTAA64.EFI: $(SOURCE_DIR)/boot/efi/efi_main.c
-	@$(COMPILER_EFI_AA64) $(COMPILER_FLAGS_EFI_AA64) $(LINKER_FLAGS_EFI_AA64) $< -o $@
+$(BUILD_DIR)/efi_main_aa64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
+	@$(COMPILER_EFI_AA64) $(COMPILER_FLAGS_EFI_AA64) -c $< -o $@
+
+$(BUILD_DIR)/BOOTAA64.EFI: $(BUILD_DIR)/efi_main_aa64.obj
+	@$(LINKER_EFI_AA64) $(LINKER_FLAGS_EFI_AA64) -out:$@ $^
 
 $(BUILD_DIR)/kernel_efi_aa64.o: $(SOURCE_DIR)/kernel/kernel.c
 	@$(COMPILER_EFI_KERNEL_AA64) $(COMPILER_FLAGS_EFI_KERNEL_AA64) -c $< -o $@
