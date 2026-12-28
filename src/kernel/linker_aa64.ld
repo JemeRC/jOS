@@ -2,7 +2,8 @@
 /* ============================================================================== */
 /* jOS Kernel Linker Script                                                       */
 /* Target:  AArch64 Architecture (ELF64 Little-Endian)                            */
-/* Description: Defines the memory layout and entry point for the ARM64 kernel.   */
+/* Description: Defines the higher-half virtual layout and physical LMA mapping   */
+/*              for the ARM64 kernel (VMA 0xFFFFFFFF80080000 -> LMA 0x40080000).  */
 /* ============================================================================== */
 
 /* ============================================================================== */
@@ -20,13 +21,17 @@ OUTPUT_ARCH(aarch64)
 /* 2. MEMORY LAYOUT                                                               */
 /* ============================================================================== */
 
+KERNEL_VIRT_OFFSET = 0xFFFFFFFF40000000;
+
 SECTIONS
 {
-    /* Sets the starting physical memory address for the kernel (QEMU virt default). */
-    . = 0x40080000;
+    /* Sets the starting higher-half virtual address (QEMU virt physical 0x40080000). */
+    . = 0xFFFFFFFF80080000;
+    __kernel_start = .;
 
     /* Executable code section. Aligned to a standard 4KB page boundary. */
-    .text : ALIGN(0x1000)
+    . = ALIGN(0x1000);
+    .text : AT(ADDR(.text) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         *(.text.prologue)
         *(.text)
@@ -34,14 +39,16 @@ SECTIONS
     }
 
     /* Read-only data section. */
-    .rodata : ALIGN(0x1000)
+    . = ALIGN(0x1000);
+    .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         *(.rodata)
         *(.rodata.*)
     }
 
     /* Initialized read/write data section. */
-    .data : ALIGN(0x1000)
+    . = ALIGN(0x1000);
+    .data : AT(ADDR(.data) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         *(.data)
         *(.data.*)
@@ -49,14 +56,20 @@ SECTIONS
 
     /* Uninitialized read/write data section. */
     /* The bootloader or kernel initialization must zero this memory before use. */
-    .bss : ALIGN(0x1000)
+    . = ALIGN(0x1000);
+    .bss : AT(ADDR(.bss) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         __bss_start = .;
         *(COMMON)
         *(.bss)
         *(.bss.*)
+        . = ALIGN(8);
         __bss_end = .;
     }
+
+    /* Page-aligned end marker of the kernel image in virtual memory. */
+    . = ALIGN(0x1000);
+    _end = .;
 
 /* ============================================================================== */
 /* 3. DISCARDED METADATA                                                          */

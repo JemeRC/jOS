@@ -1,7 +1,7 @@
 // File: ./src/include/elf.h
 // ==============================================================================
 // jOS ELF Parser Definitions
-// Target:      Universal (x86_64 / ARM64)
+// Target:      Universal (x86_64 / ARM64 / RISC-V 64)
 // Description: Standard header and program header definitions required to parse
 //              and relocate 64-bit ELF binaries.
 // ==============================================================================
@@ -22,7 +22,33 @@ typedef unsigned long long Elf64_Xword;  // Unsigned large integer (8 bytes).
 
 
 // ==============================================================================
-// 2. TARGET ARCHITECTURE IDENTIFIERS
+// 2. ELF IDENTIFICATION AND OBJECT TYPE CONSTANTS
+// ==============================================================================
+// Indices and expected values inside the e_ident array (offset 0..15).
+// Used by bootloaders to validate that a loaded file is a little-endian ELF64.
+
+#define EI_MAG0     0       // File identification byte 0 index.
+#define EI_MAG1     1       // File identification byte 1 index.
+#define EI_MAG2     2       // File identification byte 2 index.
+#define EI_MAG3     3       // File identification byte 3 index.
+#define EI_CLASS    4       // File class (32-bit vs 64-bit) index.
+#define EI_DATA     5       // Data encoding (endianness) index.
+#define EI_VERSION  6       // ELF header version index.
+
+#define ELFMAG0     0x7F    // Expected byte 0 (\x7F).
+#define ELFMAG1     'E'     // Expected byte 1 ('E').
+#define ELFMAG2     'L'     // Expected byte 2 ('L').
+#define ELFMAG3     'F'     // Expected byte 3 ('F').
+
+#define ELFCLASS64  2       // 64-bit object class.
+#define ELFDATA2LSB 1       // Two's complement, little-endian encoding.
+#define EV_CURRENT  1       // Current ELF specification version.
+
+#define ET_EXEC     2       // Executable file type (e_type).
+
+
+// ==============================================================================
+// 3. TARGET ARCHITECTURE IDENTIFIERS
 // ==============================================================================
 // Dictates the target instruction set architecture (e_machine) of the binary.
 // Used to verify that the loaded ELF file is compatible with the host CPU.
@@ -33,7 +59,7 @@ typedef unsigned long long Elf64_Xword;  // Unsigned large integer (8 bytes).
 
 
 // ==============================================================================
-// 3. MAIN ELF64 HEADER STRUCTURE
+// 4. MAIN ELF64 HEADER STRUCTURE
 // ==============================================================================
 // Located at offset 0 of every ELF binary. Contains metadata describing the
 // architecture, file type, and location of program/section header tables.
@@ -57,11 +83,16 @@ typedef struct {
 
 
 // ==============================================================================
-// 4. PROGRAM HEADER STRUCTURE AND SEGMENT TYPES
+// 5. PROGRAM HEADER STRUCTURE, SEGMENT TYPES AND FLAGS
 // ==============================================================================
 
 // Segment type flag identifying loadable program segments in RAM.
 #define PT_LOAD 1
+
+// Segment permission bit flags (p_flags).
+#define PF_X    0x1 // Executable segment.
+#define PF_W    0x2 // Writable segment.
+#define PF_R    0x4 // Readable segment.
 
 // Describes a memory segment to be mapped into memory by the bootloader.
 typedef struct {

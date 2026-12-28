@@ -19,6 +19,7 @@ SECTIONS
 {
     /* Set location counter to physical RAM base address 0x40000000 */
     . = 0x40000000;
+    __bootloader_start = .;
 
     /* Executable Code Section aligned on a 4KB (0x1000) page boundary */
     .text : ALIGN(0x1000)
@@ -40,14 +41,28 @@ SECTIONS
     }
 
     /* Uninitialized Data Section (BSS) */
-    .bss : ALIGN(0x1000)
+    .bss (NOLOAD) : ALIGN(0x1000)
     {
         __bss_start = .;         /* Store physical RAM start address of BSS section */
         *(.bss*)                 /* Place uninitialized variables */
         *(COMMON)                /* Place uninitialized common symbols */
+        . = ALIGN(8);            /* Align end boundary for 64-bit BSS clearing loop */
         __bss_end = .;           /* Store physical RAM end address of BSS section */
     }
 
-    /* Store symbol marking the end address of the loaded bootloader binary image */
+    /* Dedicated Bootloader Stack (64 KB, 16-byte aligned for AAPCS64 SP) */
+    .stack (NOLOAD) : ALIGN(16)
+    {
+        _stack_bottom = .;       /* Lowest stack boundary address */
+        . += 0x10000;            /* Reserve 64 KB stack space */
+        . = ALIGN(16);           /* Guarantee 16-byte alignment for stack top */
+        _stack_top = .;          /* Initial Stack Pointer (SP) value */
+    }
+
+    /* Page-aligned end marker of the bootloader image in physical RAM */
+    . = ALIGN(0x1000);
     _end = .;
+
+    /* Guard against overwriting the kernel physical load address (0x40080000) */
+    ASSERT(_end <= 0x40080000, "ARM64 bootloader exceeds kernel load address (0x40080000)")
 }
