@@ -1,129 +1,95 @@
 # jOS — Just an Operating System
 
-## About
+jOS is an educational, bare-metal operating system written in C and assembly. It follows the path from firmware to an interactive shell on x86-64, AArch64 and RV64. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-jOS is an Open-Source, Bare-Metal Operating System built for educating interested people in building their own Operating System "from scratch". The main purpose of this project is to demystify what is happening at the lowest level of programmable software and how it builds up to a usable interface for the average consumer.
+The current milestone is **Alpha IV**. The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 programs in user mode. The interactive prompt runs [jShell](src/kernel/shell/jShell.c), a kernel diagnostic shell.
 
-The "j" in jOS stands for "just", meaning both "only an Operating System" (doing only what it is supposed to do) and "fair" (an open, accessible project where everyone has the right to learn and contribute).
+## First boot in QEMU
 
-The future vision of this project is to create a fully operational system that features:
+For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. Both `clang` and `ld.lld` need x86-64, AArch64 and RISC-V support. The [user build](user/Makefile) currently builds programs for all three architectures even when you select one disk image.
 
-[✓]   **Custom Bootloaders** for each architecture available
+```sh
+git clone https://github.com/JemeRC/jOS.git
+cd jOS
+make run-bios-64
+```
 
-[...]   **Hybrid Kernel** that can manage memory and processes
+The run target opens a QEMU window. Watch the terminal for serial output. The kernel runs its smoke tests automatically before starting the shell.
 
-[...]   **Hardware Drivers** specific to each architecture, alongside general drivers (USB, Network, Storage, GPU)
-
-[...]   **Init System** for managing user-space services
-
-[...]   **Login Manager & Security Ring** for authentication and isolating users
-
-[...]   **Desktop Environment (DE)** providing a complete graphical user interface 
-
-[...]   **Native General Purpose Applications** (File Manager, Terminal, Text Editor, Browser)
-
-## Current Stage
-
-Currently, the project features a unified build system and successfully boots on the following architectures:
-
-*   **BIOS Legacy** - i386 (32-bit)
-*   **BIOS Legacy** - x86_64 (64-bit)
-*   **UEFI** - x86_64 (64-bit)
-*   **UEFI** - ARM (AArch64)
-*   **ARM Bare-Metal** - ARM (AArch64)
-*   **RISC-V Bare-Metal** - RISC-V 64
-
-With the foundational boot sequence and multi-architecture support complete, active development is now focused on building out the core kernel components. The upcoming version aims to introduce:
-
-*   **Memory Management:** Implementing a Physical Memory Manager (PMM) and Virtual Memory Manager (VMM), including page tables and secure memory mapping.
-*   **Interrupt & Exception Handling:** Setting up the necessary descriptor tables (e.g., IDT/GDT for x86, vector tables for ARM/RISC-V) to catch system exceptions and hardware interrupts.
-*   **Hardware Drivers:** Essential input/output support, focusing initially on PS/2 & USB keyboard drivers, and expanding the display drivers for advanced framebuffer and font rendering.
-*   **File System Support:** Creating a Virtual File System (VFS) abstraction and implementing FAT32 drivers to read/write files directly from the boot drive.
-*   **ACPI & Device Discovery:** Parsing the Advanced Configuration and Power Interface tables to detect system hardware and manage basic power states.
-*   **Basic Task Scheduling:** Introducing a simple timer-based scheduler to lay the groundwork for multitasking and process management.
-
-## Project Structure
-
-A brief overview of the project's architecture to help you navigate the codebase:
+An intentional test named `u_fault` prints a `[USER FAULT]` line. Look for the subsequent `[OK] User-mode smoke test passed` and `[OK] ELF64 smoke test passed` messages. The ELF64 test expects `/bin/hello` to exit with **100**. A successful boot ends at this prompt.
 
 ```text
-jOS/
-├── build/               # Compiled binaries, object files, and disk images (.img)
-├── debug/               # Generated logs from QEMU debug sessions
-├── src/
-│   ├── boot/            # Architecture-specific bootloaders
-│   │   ├── arm64/       # ARM64 (AArch64) bootloader and linker
-│   │   ├── bios/        # Legacy BIOS bootloaders (i386 & x86_64)
-│   │   ├── efi/         # Unified UEFI bootloader components
-│   │   └── riscv64/     # RISC-V 64 bootloader and linker
-│   ├── include/         # Core header files (bootinfo)
-│   └── kernel/          # The core OS logic and architecture linker scripts
-├── compile_flags.txt    # Compiler flags for language servers/IntelliSense
-├── LICENCE              # The project's GPLv3 license
-├── Makefile             # Unified build system commands
-└── README.md            # You are here!
+[OK] jShell ready (type 'help')
+jOS>
 ```
-*(Note: This structure will evolve as more features are added.)*
 
-## Prerequisites
+Try these commands one at a time. The workers print three messages each, so run `ps` soon after `spawn 2` to see them.
 
-To compile and run this operating system locally, you will need a Linux environment (or WSL on Windows) with the following tools installed:
+```text
+help
+uname
+mem
+heap
+spawn 2
+ps
+uptime
+```
 
-**1. Build Tools & Emulation**
-*   `make` (Build automation)
-*   `qemu-system-x86`, `qemu-system-aarch64` `qemu-systeam-riscv64` (Virtual machine for testing)
-*   `ovmf` and `qemu-efi-aarch64` (UEFI firmware for QEMU x86 and ARM)
+Use the serial terminal on all targets. The x86-64 kernel also accepts PS/2 keyboard input in the QEMU window.
 
-**2. Image Creation & File System Tools**
-*   `mtools` (Provides `mcopy`, `mmd` for FAT manipulation)
-*   `dosfstools` (Provides `mkfs.fat` for disk formatting)
+## Build and run targets
 
-**3. Compilers & Assemblers**
-*   `nasm` (Netwide Assembler for BIOS bootloaders)
-*   `x86_64-w64-mingw32-gcc` (MinGW compiler for UEFI x86_64)
-*   `i686-elf-gcc` and `x86_64-elf-gcc` (GCC Cross-Compilers to x86 bare-metal kernel)
-*   `llvm` & `clang` (Provides `clang`, `ld.lld`, `llvm-objcopy` for ARM64 and RISC-V targets)
-*   `aarch64-w64-mingw32-clang` (LLVM-MinGW for UEFI AArch64)
+Run `make` or `make help` to see the available commands. Use `make all` to build all five images. The [Makefile](Makefile) builds the selected image before launching QEMU.
 
-## Compiling and Running
-A unified ```Makefile``` is provided to easily build, test and debug the OS across all supported architectures.
+| Architecture and boot path | Build | Run | Debug | Image under `build/` |
+| --- | --- | --- | --- | --- |
+| x86-64 BIOS | `make bios-64` | `make run-bios-64` | `make debug-bios-64` | `disk_bios_64.img` |
+| x86-64 UEFI | `make efi` | `make run-efi` | `make debug-efi` | `disk_efi.img` |
+| AArch64 UEFI | `make efi-aa64` | `make run-efi-aa64` | `make debug-efi-aa64` | `disk_efi_aa64.img` |
+| AArch64 QEMU `virt` | `make arm64` | `make run-arm64` | `make debug-arm64` | `disk_arm64.img` |
+| RV64 QEMU `virt` | `make riscv64` | `make run-riscv64` | `make debug-riscv64` | `disk_riscv64.img` |
 
-**Build Commands**
-|   Command     |               Description                 |
-|---------------|-------------------------------------------|
-|`make all`     |Compiles all bootloader and kernel targets |
-|`make efi`     |Compiles UEFI x86_64 disk image            |
-|`make efi-aa64`|Compiles UEFI AArch64 (ARM64) disk image   |
-|`make bios-32` |Compiles 32-bit Legacy BIOS Version        |
-|`make bios-64` |Compiles 64-bit Legacy BIOS Version        |
-|`make arm64`   |Compiles Bare-Metal ARM64 disk image       |
-|`make riscv64` |Compiles Bare-Metal RISC-V 64 disk image   |
-|`make clean`   |Removes the build directory                |
+The older i386 BIOS target lives on [legacy/x86-32bit](https://github.com/JemeRC/jOS/tree/legacy/x86-32bit).
 
-**Run Commands** *(Requires QEMU)*
-|       Command     |           Description             |
-|-------------------|-----------------------------------|
-|`make run-efi`     |Runs the UEFI x86_64 Version       |
-|`make run-efi-aa64`|Runs the UEFI AArch64 Version      |
-|`make run-bios-32` |Runs the 32-bit Legacy BIOS Version|
-|`make run-bios-64` |Runs the 64-bit Legacy BIOS Version|
-|`make run-arm64`   |Runs the Bare-Metal ARM64 Version  |
-|`make run-riscv64` |Runs the Bare-Metal RISC-V Version |
+### Tools by target
 
-**Debug Commands** *(Requires QEMU)*
-|       Command         |           Description                 |
-|-----------------------|---------------------------------------|
-|`make debug-efi`       |Debug the UEFI x86_64 Version          |
-|`make debug-efi-aa64`  |Debug the UEFI AArch64 Version         |
-|`make debug-bios-32`   |Debug the 32-bit Legacy BIOS Version   |
-|`make debug-bios-64`   |Debug the 64-bit Legacy BIOS Version   |
-|`make debug-arm64`     |Debug the Bare-Metal ARM64 Version     |
-|`make debug-riscv64`   |Debug the Bare-Metal RISC-V Version    |
+All image builds use `make`, `clang`, `ld.lld`, `dd`, `mkfs.fat` and `mcopy`. Additional tools depend on the boot path.
 
-These will halt reboot/shutdown sequences and output a detailed CPU interrupt log into the `debug/` directory.
+| Target | Additional build tools | QEMU and firmware |
+| --- | --- | --- |
+| `bios-64` | `nasm` | `qemu-system-x86_64` |
+| `efi` | `lld-link`, `mmd` | `qemu-system-x86_64` with OVMF |
+| `efi-aa64` | `lld-link`, `mmd` | `qemu-system-aarch64` with AAVMF, RAMFB and GTK display support |
+| `arm64` | `llvm-objcopy` | `qemu-system-aarch64` with RAMFB |
+| `riscv64` | `llvm-objcopy` | `qemu-system-riscv64` with RAMFB and the Sstc timer extension |
+
+The two direct-boot `virt` targets load a stage-two ELF and place a FAT image in guest RAM. Use the corresponding run target to supply both files at the addresses the bootloader expects.
+
+### Rebuilding and debugging
+
+- **After editing headers, linker scripts or user programs**, run `make clean` and then rebuild without `-j`. The current Makefiles can miss changes to embedded executables and shared headers. `make clean` removes `build/` and keeps `debug/`.
+- **For interrupt and reset traces**, use a debug target. For example, `make debug-bios-64` writes `debug/qemu_debug_64.log`. Debug targets pass `-no-reboot -no-shutdown` to QEMU and keep serial output in the terminal.
+- **If UEFI firmware detection fails**, replace the paths below with the firmware files installed on your host. Choose the command for your target.
+
+```sh
+make run-efi OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/OVMF.fd
+make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
+```
+
+## From bootloader to shell
+
+1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
+2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts, timers and scheduler.
+3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. The running system stores files in RAM. Changes disappear on reboot.
+4. The [ELF64 loader](src/kernel/exec/elf64.c) runs `/bin/hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
+5. The kernel starts jShell. The [embedded programs](src/kernel/exec/embedded_user.S) are `hello`, `echo`, `ls`, `cat` and `sh`. Startup currently installs only `/bin/hello`. The [user shell](user/sh.c) is a separate program. Commands such as `echo` and `ps` at the default prompt are jShell built-ins.
+
+## Longer-term goals
+
+The project aims to add persistent storage, USB and networking drivers, an init system, user logins and a graphical desktop with native applications.
 
 ## License
 
-This project is open-source and free to use for educational purposes. It is distributed under the **GPLv3 License**. 
+jOS is distributed under the [GNU General Public License v3](LICENCE).
 
-You are highly encouraged to learn from this code, modify it, and share it. If you use this material in a public repository, book, tutorial, or any distributed project, **attribution is required**. Please include a link back to this original repository to help others find the source and learn.
+If you use this material in a public repository, book, tutorial or other distributed project, **attribution is required**. Please include a link back to [JemeRC/jOS](https://github.com/JemeRC/jOS).
