@@ -1,36 +1,222 @@
-# Build jLibC independently while the user programs still use jos_user.h.
-ARCH ?= x86_64
-CC := clang
-AR := ar
-USER_SRC := ../user
+# File: ./jLibC/Makefile
+# ==============================================================================
+# jLibC Static Library Build System (Unified: x86_64, AArch64 & RISC-V 64)
+# ==============================================================================
+
+# ==============================================================================
+# DIRECTORY DEFINITIONS
+# ==============================================================================
+SOURCE_DIR       = src
+INCLUDE_DIR      = include
+TEST_DIR         = tests
+USER_SRC         = ../user
+BUILD_DIR        = ../build/jLibC
+HOST_TEST_DIR    = $(BUILD_DIR)/host-tests
+
+# ==============================================================================
+# TOOLCHAINS & COMPILATION FLAGS (LLVM / Clang)
+# ==============================================================================
+# Shared architecture flags live in ../user/arch.mk.
 include $(USER_SRC)/arch.mk
 
-ifeq ($(strip $(USER_CFLAGS_$(ARCH))),)
-$(error Unsupported ARCH=$(ARCH). Choose x86_64, aarch64 or riscv64)
+ifeq ($(strip $(USER_CFLAGS_x86_64)),)
+$(error Missing USER_CFLAGS_x86_64 from $(USER_SRC)/arch.mk)
+endif
+ifeq ($(strip $(USER_CFLAGS_aarch64)),)
+$(error Missing USER_CFLAGS_aarch64 from $(USER_SRC)/arch.mk)
+endif
+ifeq ($(strip $(USER_CFLAGS_riscv64)),)
+$(error Missing USER_CFLAGS_riscv64 from $(USER_SRC)/arch.mk)
 endif
 
-OUT := ../build/jLibC/$(ARCH)
-LIB := $(OUT)/libc.a
-SOURCES := $(sort $(wildcard src/*.c src/*/*.c))
-OBJECTS := $(patsubst src/%.c,$(OUT)/%.o,$(SOURCES))
-CPPFLAGS += -Iinclude -Isrc -I$(USER_SRC)
+COMPILER         = clang
+# GNU Make predefines AR=ar (origin "default"), so AR ?= llvm-ar is ignored.
+ifeq ($(origin AR),default)
+    ARCHIVER     = llvm-ar
+else
+    ARCHIVER     = $(AR)
+endif
 
-.PHONY: all clean
-all: $(LIB)
+COMMON_CPPFLAGS  = -I$(INCLUDE_DIR) -I$(SOURCE_DIR) -I$(USER_SRC)
+COMMON_CFLAGS    = -ffunction-sections -fdata-sections
 
-# Recreate the archive so removing a source also removes its old member.
-.PHONY: archive
-$(LIB): $(OBJECTS) archive
-	@mkdir -p $(@D)
+# --- x86_64 Toolchain Flags ---
+COMPILER_FLAGS_X86_64  = $(USER_CFLAGS_x86_64) $(COMMON_CPPFLAGS) $(COMMON_CFLAGS) $(CPPFLAGS) $(CFLAGS)
+
+# --- AArch64 (ARM64) Toolchain Flags ---
+COMPILER_FLAGS_AA64    = $(USER_CFLAGS_aarch64) $(COMMON_CPPFLAGS) $(COMMON_CFLAGS) $(CPPFLAGS) $(CFLAGS)
+
+# --- RISC-V 64 Toolchain Flags ---
+COMPILER_FLAGS_RISCV64 = $(USER_CFLAGS_riscv64) $(COMMON_CPPFLAGS) $(COMMON_CFLAGS) $(CPPFLAGS) $(CFLAGS)
+
+# --- Host Unit-Test Toolchain Flags (ASan + UBSan) ---
+HOST_SAN_FLAGS         = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+HOST_LIB_FLAGS         = -std=c11 -fno-builtin -O1 -Wall -Wextra -Werror \
+                         -I$(INCLUDE_DIR) -I$(SOURCE_DIR) \
+                         -include $(TEST_DIR)/host_prefix.h $(HOST_SAN_FLAGS)
+HOST_RUNNER_FLAGS      = -std=c11 -O1 -Wall -Wextra -Werror $(HOST_SAN_FLAGS)
+
+# Preserve backward compatibility with `make ARCH=<arch>` invocations.
+ifneq ($(filter command line environment override,$(origin ARCH)),)
+ifeq ($(words $(ARCH)),1)
+ifneq ($(filter-out x86_64 aarch64 riscv64,$(ARCH)),)
+    $(error Unsupported ARCH=$(ARCH). Choose x86_64, aarch64 or riscv64)
+endif
+else
+    $(error Unsupported ARCH='$(ARCH)'. Choose x86_64, aarch64 or riscv64)
+endif
+    DEFAULT_TARGETS = $(ARCH)
+else
+    DEFAULT_TARGETS = x86_64 aarch64 riscv64
+endif
+
+# ==============================================================================
+# MAIN USER COMMANDS (PHONY TARGETS)
+# ==============================================================================
+.PHONY: all x86_64 aarch64 riscv64 test clean help \
+        archive-x86_64 archive-aarch64 archive-riscv64
+
+# Keep `all` first so `make -C jLibC` and `make -C jLibC ARCH=<arch>` build.
+all: $(DEFAULT_TARGETS)
+
+help:
+	@echo "======================================================================"
+	@echo "                    jLibC Build System Help                           "
+	@echo "======================================================================"
+	@echo "Build Targets:"
+	@echo "  make all          - Build libc.a for x86_64, AArch64 and RISC-V 64"
+	@echo "  make x86_64       - Build libc.a for x86_64"
+	@echo "  make aarch64      - Build libc.a for AArch64 (ARM64)"
+	@echo "  make riscv64      - Build libc.a for RISC-V 64"
+	@echo "  make ARCH=<arch>  - Build a single arch (x86_64, aarch64, riscv64)"
+	@echo ""
+	@echo "Test Targets:"
+	@echo "  make test         - Build and run host unit tests (ASan + UBSan)"
+	@echo ""
+	@echo "Utility Targets:"
+	@echo "  make clean        - Remove the build directory ($(BUILD_DIR))"
+	@echo "  make help         - Display this help menu"
+	@echo "======================================================================"
+
+# ==============================================================================
+# LIBRARY BUILD RULES (UNIFIED PER ARCHITECTURE)
+# ==============================================================================
+
+# --- Library Source Lists ---
+JLIBC_SRCS = \
+	$(SOURCE_DIR)/ctype/ctype.c \
+	$(SOURCE_DIR)/errno/errno.c \
+	$(SOURCE_DIR)/fcntl/fcntl.c \
+	$(SOURCE_DIR)/stdio/file.c \
+	$(SOURCE_DIR)/stdio/io.c \
+	$(SOURCE_DIR)/stdio/printf.c \
+	$(SOURCE_DIR)/stdio/scanf.c \
+	$(SOURCE_DIR)/stdlib/algo.c \
+	$(SOURCE_DIR)/stdlib/alloc.c \
+	$(SOURCE_DIR)/stdlib/process.c \
+	$(SOURCE_DIR)/stdlib/strto.c \
+	$(SOURCE_DIR)/string/mem.c \
+	$(SOURCE_DIR)/string/str_core.c \
+	$(SOURCE_DIR)/string/str_dup.c \
+	$(SOURCE_DIR)/string/str_ext.c \
+	$(SOURCE_DIR)/string/str_scan.c \
+	$(SOURCE_DIR)/unistd/unistd.c
+
+LIB_X86_64      = $(BUILD_DIR)/x86_64/libc.a
+LIB_AA64        = $(BUILD_DIR)/aarch64/libc.a
+LIB_RISCV64     = $(BUILD_DIR)/riscv64/libc.a
+
+LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS))
+LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS))
+LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS))
+
+# --- x86_64 ---
+x86_64: $(LIB_X86_64)
+	@echo "> jLibC (x86_64) Build Complete!"
+
+$(BUILD_DIR)/x86_64/%.o: $(SOURCE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+# Recreate the archive so removing a source also drops its stale member.
+$(LIB_X86_64): $(LIB_OBJS_X86_64) archive-x86_64
+	@mkdir -p $(dir $@)
 	@rm -f $@.tmp
-	$(AR) rcs $@.tmp $(OBJECTS)
+	@$(ARCHIVER) rcs $@.tmp $(filter %.o,$^)
 	@mv $@.tmp $@
 
-$(OUT)/%.o: src/%.c
-	@mkdir -p $(@D)
-	$(CC) $(USER_CFLAGS_$(ARCH)) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+# --- AArch64 ---
+aarch64: $(LIB_AA64)
+	@echo "> jLibC (AArch64) Build Complete!"
 
+$(BUILD_DIR)/aarch64/%.o: $(SOURCE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(LIB_AA64): $(LIB_OBJS_AA64) archive-aarch64
+	@mkdir -p $(dir $@)
+	@rm -f $@.tmp
+	@$(ARCHIVER) rcs $@.tmp $(filter %.o,$^)
+	@mv $@.tmp $@
+
+# --- RISC-V 64 ---
+riscv64: $(LIB_RISCV64)
+	@echo "> jLibC (RISC-V 64) Build Complete!"
+
+$(BUILD_DIR)/riscv64/%.o: $(SOURCE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(LIB_RISCV64): $(LIB_OBJS_RISCV64) archive-riscv64
+	@mkdir -p $(dir $@)
+	@rm -f $@.tmp
+	@$(ARCHIVER) rcs $@.tmp $(filter %.o,$^)
+	@mv $@.tmp $@
+
+# ==============================================================================
+# HOST UNIT TEST RULES (ASan + UBSan)
+# ==============================================================================
+HOST_TEST_SRCS = \
+	$(SOURCE_DIR)/ctype/ctype.c \
+	$(SOURCE_DIR)/string/mem.c \
+	$(SOURCE_DIR)/string/str_core.c \
+	$(SOURCE_DIR)/string/str_scan.c \
+	$(SOURCE_DIR)/string/str_ext.c \
+	$(SOURCE_DIR)/string/str_dup.c \
+	$(SOURCE_DIR)/stdlib/strto.c \
+	$(SOURCE_DIR)/stdlib/algo.c \
+	$(SOURCE_DIR)/stdlib/alloc.c \
+	$(SOURCE_DIR)/stdio/printf.c \
+	$(SOURCE_DIR)/stdio/scanf.c
+
+HOST_TEST_OBJS       = $(patsubst $(SOURCE_DIR)/%.c,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_SRCS))
+HOST_TEST_RUNNER_OBJ = $(HOST_TEST_DIR)/test_jlibc.o
+HOST_TEST_BIN        = $(HOST_TEST_DIR)/run_tests
+
+test: $(HOST_TEST_BIN)
+	@$(HOST_TEST_BIN)
+
+$(HOST_TEST_DIR)/%.o: $(SOURCE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(HOST_LIB_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(HOST_TEST_RUNNER_OBJ): $(TEST_DIR)/test_jlibc.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(HOST_RUNNER_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(HOST_TEST_BIN): $(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ)
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(HOST_SAN_FLAGS) -o $@ $(filter %.o,$^)
+
+# ==============================================================================
+# DEPENDENCY FILES
+# ==============================================================================
+-include $(LIB_OBJS_X86_64:.o=.d) $(LIB_OBJS_AA64:.o=.d) $(LIB_OBJS_RISCV64:.o=.d)
+-include $(HOST_TEST_OBJS:.o=.d) $(HOST_TEST_RUNNER_OBJ:.o=.d)
+
+# ==============================================================================
+# UTILITY DIRECTIVES
+# ==============================================================================
 clean:
-	rm -rf ../build/jLibC
-
--include $(OBJECTS:.o=.d)
+	@rm -rf $(BUILD_DIR)
+	@echo "> Removed Build Directory"
