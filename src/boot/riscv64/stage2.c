@@ -63,22 +63,6 @@ typedef struct {
     char   name[56];            // Null-terminated file path string
 } __attribute__((packed)) FWCfgFile;
 
-// Standard FAT32 32-Byte Directory Entry Layout
-typedef struct {
-    char   name[11];            // 8.3 Short Filename format (padded with spaces)
-    UINT8  attr;                // File attribute bits
-    UINT8  nt_res;              // Reserved field
-    UINT8  crt_time_tenth;      // Creation timestamp (tenths of a second)
-    UINT16 crt_time;            // Creation time field
-    UINT16 crt_date;            // Creation date field
-    UINT16 lst_acc_date;        // Last access date
-    UINT16 cluster_high;        // Upper 16 bits of starting cluster index
-    UINT16 wrt_time;            // Last modification time
-    UINT16 wrt_date;            // Last modification date
-    UINT16 cluster_low;         // Lower 16 bits of starting cluster index
-    UINT32 file_size;           // File size in bytes
-} __attribute__((packed)) FAT32_DirEntry;
-
 // Standard 64-bit ELF Executable File Header
 typedef struct {
     UINT8  e_ident[16];         // ELF Identification bytes (\x7F "ELF")
@@ -250,11 +234,8 @@ static void SetupRAMFB(UINT64 base_addr, UINT32 width, UINT32 height) {
     __asm__ __volatile__("fence rw, rw" ::: "memory");
 }
 
-// Reads raw LBA disk sectors from memory-mapped block storage device into RAM.
-static void Disk_ReadSectors(UINT32 lba, UINT32 count, void* buffer) {
-    UINT8* raw_disk = (UINT8*)DISK_IMAGE_BASE_ADDR;
-    Boot_Memcpy(buffer, raw_disk + (lba * 512), count * 512);
-}
+#include "../fat32.h"
+
 
 
 // ==============================================================================
@@ -270,51 +251,12 @@ void stage2_main(void) {
     // ==========================================================================
     // STEP 2: FAT32 FILE SYSTEM INITIALIZATION & KERNEL LOADING
     // ==========================================================================
-    static UINT8 sector_buf[512] __attribute__((aligned(16)));
-    UINT32 partition_lba_offset = 0;
-
-    // Read Master Boot Record (MBR / LBA 0) to evaluate partition table
-    Disk_ReadSectors(0, 1, sector_buf);
-    UINT16 bytes_per_sector = read_u16(&sector_buf[11]);
-
-    // Handle standard partition table offset if sector 0 is MBR rather than VBR
-    if (bytes_per_sector != 512) {
-        partition_lba_offset = read_u32(&sector_buf[0x1C6]);
-        Disk_ReadSectors(partition_lba_offset, 1, sector_buf);
-    }
-
-    // Extract Volume Boot Record (BPB) parameters
-    UINT16 reserved_sectors    = read_u16(&sector_buf[14]);
-    UINT8  fat_count           = sector_buf[16];
-    UINT32 sectors_per_fat_32  = read_u32(&sector_buf[36]);
-    UINT32 root_cluster        = read_u32(&sector_buf[44]);
-    UINT8  sectors_per_cluster = sector_buf[13];
-
-    // Calculate Data Region and Root Directory sector locations
-    UINT32 data_start_lba = partition_lba_offset + reserved_sectors + (fat_count * sectors_per_fat_32);
-    UINT32 root_dir_lba   = data_start_lba + ((root_cluster - 2) * sectors_per_cluster);
-
-    // Read Root Directory entries into staging buffer
-    Disk_ReadSectors(root_dir_lba, sectors_per_cluster, (void*)STAGING_LOAD_ADDR);
-    FAT32_DirEntry* entry = (FAT32_DirEntry*)STAGING_LOAD_ADDR;
-
-    UINT32 kernel_cluster = 0;
-
-    // Scan Root Directory for target kernel binary
-    for (int i = 0; i < 128; i++) {
-        if (Boot_Memcmp(entry[i].name, KERNEL_FILE_NAME, 11) == 0) {
-            kernel_cluster = ((UINT32)read_u16(&entry[i].cluster_high) << 16) | read_u16(&entry[i].cluster_low);
-            break;
-        }
-    }
-
-    if (!kernel_cluster) {
+    UINT32 file_size = LoadKernelFile((const UINT8*)DISK_IMAGE_BASE_ADDR,
+                                      (UINT8*)STAGING_LOAD_ADDR,
+                                      DISK_IMAGE_BASE_ADDR - STAGING_LOAD_ADDR);
+    if (file_size < sizeof(Elf64_Ehdr)) {
         while (1) CPU_HALT();
     }
-
-    // Load file clusters into temporary staging memory
-    UINT32 kernel_lba = data_start_lba + ((kernel_cluster - 2) * sectors_per_cluster);
-    Disk_ReadSectors(kernel_lba, 2048, (void*)STAGING_LOAD_ADDR);
 
     // ==========================================================================
     // STEP 3: PARSE ELF64 & RELOCATE PROGRAM SEGMENTS
@@ -326,11 +268,21 @@ void stage2_main(void) {
         while (1) CPU_HALT();
     }
 
+    if (elf_hdr->e_phentsize != sizeof(Elf64_Phdr) ||
+        elf_hdr->e_phoff > file_size ||
+        elf_hdr->e_phnum > (file_size - elf_hdr->e_phoff) / sizeof(Elf64_Phdr)) {
+        while (1) CPU_HALT();
+    }
     Elf64_Phdr* phdr = (Elf64_Phdr*)(STAGING_LOAD_ADDR + elf_hdr->e_phoff);
 
     for (int i = 0; i < elf_hdr->e_phnum; i++) {
         // Process loadable program segments exclusively (PT_LOAD)
         if (phdr[i].p_type == 1) {
+            if (phdr[i].p_offset > file_size ||
+                phdr[i].p_filesz > file_size - phdr[i].p_offset ||
+                phdr[i].p_filesz > phdr[i].p_memsz) {
+                while (1) CPU_HALT();
+            }
             UINT64 dest = phdr[i].p_paddr ? phdr[i].p_paddr : phdr[i].p_vaddr;
 
             // Translate higher-half virtual addresses to physical RISC-V RAM addresses (0x80000000 base)

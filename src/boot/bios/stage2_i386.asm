@@ -175,14 +175,18 @@ DATA_SEG_32 equ gdt32_data - gdt32_start    ; Offset selector for 32-bit Data se
 BITS 32                                 ; Specify 32-bit instruction encoding
 
 ; Memory-mapped BIOS Parameter Block (BPB) field offsets located at 0x7C00
-%define BPB_SECTORS_PER_CLUSTER 0x7C0D  ; Sector count per cluster (1 byte)
-%define BPB_RESERVED_SECTORS    0x7C0E  ; Reserved sector count (2 bytes)
-%define BPB_HIDDEN_SECTORS      0x7C1C  ; Hidden sector count (4 bytes)
-%define BPB_FAT_COUNT           0x7C10  ; FAT count (1 byte)
-%define BPB_SECTORS_PER_FAT_32  0x7C24  ; FAT size in sectors (4 bytes)
-%define BPB_ROOT_CLUSTER        0x7C2C  ; Root directory start cluster (4 bytes)
+%define BPB_SECTORS_PER_CLUSTER 0x7C0D ; Memory address containing sectors per cluster (1 byte)
+%define BPB_RESERVED_SECTORS    0x7C0E ; Memory address containing reserved sector count (2 bytes)
+%define BPB_FAT_COUNT           0x7C10 ; Memory address containing FAT table count (1 byte)
+%define BPB_HIDDEN_SECTORS      0x7C1C ; Memory address containing hidden sectors count (4 bytes)
+%define BPB_SECTORS_PER_FAT_32  0x7C24 ; Memory address containing FAT size in sectors (4 bytes)
+%define BPB_ROOT_CLUSTER        0x7C2C ; Memory address containing root directory start cluster (4 bytes)
 
-%define STAGING_LOAD_ADDR       0x100000 ; Physical RAM address to load 32-bit Kernel (1MB boundary)
+; 32-bit Buffer Addresses (clear of page tables 0x10000-0x17FFF and stack at 0x90000)
+%define FAT_SECTOR_BUF          0x18000  ; 512-byte FAT32 sector cache (0x18000 - 0x181FF)
+%define ROOT_DIR_BUF            0x20000  ; Root directory cluster buffer (up to 64 KB)
+%define STAGING_LOAD_ADDR       0x800000 ; Physical RAM staging buffer (8 MB, clear of 2 MB kernel)
+%define MAX_KERNEL_FILE_SIZE    0x400000 ; Maximum raw ELF64 file size (4 MB)
 
 init_pm32:
     mov ax, DATA_SEG_32          ; Load 32-bit data segment selector offset (0x10) into AX
@@ -191,75 +195,9 @@ init_pm32:
     mov fs, ax                   ; Update FS segment register with 32-bit data selector
     mov gs, ax                   ; Update GS segment register with 32-bit data selector
     mov ss, ax                   ; Update Stack Segment (SS) register with 32-bit data selector
-    mov esp, 0x90000             ; Set 32-bit Stack Pointer (ESP) safely at 576KB memory mark           
+    mov esp, 0x90000
+    call load_kernel
 
-    ; 1. Calculate FAT32 Data Region Start LBA
-    ; Formula: ReservedSectors + (FATCount * SectorsPerFAT32)
-    mov eax, dword [BPB_SECTORS_PER_FAT_32] ; Load size of single FAT table in sectors into EAX
-    movzx ebx, byte [BPB_FAT_COUNT]         ; Load total number of FAT tables with zero extension into EBX
-    mul ebx                                 ; Multiply FAT size by FAT count
-    movzx ebx, word [BPB_RESERVED_SECTORS]  ; Load reserved sector count with zero extension into EBX
-    add eax, ebx                            ; Add reserved sectors to total FAT sectors
-    add eax, dword [BPB_HIDDEN_SECTORS]     ; Add hidden sectors to account for partition offset
-    mov [data_start_lba_32], eax            ; Save calculated Data Region start LBA to variable       
-
-    ; 2. Calculate Root Directory LBA Address
-    ; Formula: DataStartLBA + ((RootCluster - 2) * SectorsPerCluster)
-    mov eax, dword [BPB_ROOT_CLUSTER]           ; Load starting cluster number of root directory into EAX
-    sub eax, 2                                  ; Subtract cluster 0 and 1 offset (FAT clusters start at 2)
-    movzx ebx, byte [BPB_SECTORS_PER_CLUSTER]   ; Load sectors per cluster count into EBX
-    mul ebx                                     ; Multiply cluster index by sectors per cluster
-    add eax, [data_start_lba_32]                ; Add Data Region base LBA to get Root Directory LBA         
-
-    ; 3. Load Root Directory into temporary memory buffer (0x80000)
-    movzx ecx, byte [BPB_SECTORS_PER_CLUSTER]   ; Set sector count to read one full cluster
-    mov edi, 0x80000                            ; Set EDI destination address buffer to 0x80000 (512KB mark)
-    call ata_lba_read                           ; Invoke 32-bit ATA PIO driver to read root directory sectors
-
-    ; 4. Search for KRNL32 file entry in loaded Root Directory
-    mov edi, 0x80000                        ; Point EDI to start of loaded root directory buffer
-    mov esi, kernel_filename                ; Point ESI to target filename string constant
-    mov ecx, 128                            ; Limit search iteration count to 128 directory entries
-
-.search_kernel:
-    push ecx                                ; Save main search loop counter
-    push edi                                ; Save current directory entry pointer
-    push esi                                ; Save target string pointer
-
-    mov ecx, 11                             ; Set comparison length (8.3 filename format)
-    repe cmpsb                              ; Compare string bytes at [ESI] and [EDI]
-
-    pop esi                                 ; Restore target string pointer
-    pop edi                                 ; Restore current directory entry pointer
-    pop ecx                                 ; Restore main loop counter
-    je .kernel_found                        ; Jump if file name matches
-
-    add edi, 32                             ; Advance pointer to next 32-byte entry
-    loop .search_kernel                     ; Decrement ECX and repeat loop if non-zero
-
-    ; Halt execution if KERNEL.BIN is not found
-    cli                                     ; Disable interrupts
-    hlt                                     ; Halt CPU
-    jmp $                                   ; Infinite loop
-
-.kernel_found:
-    ; 5. Extract starting cluster number for KRNL32 from FAT entry
-    movzx eax, word [edi + 0x14]            ; Read high 16 bits of cluster index from directory entry offset 0x14
-    shl eax, 16                             ; Shift high 16 bits into upper word position of EAX
-    mov ax, word [edi + 0x1A]               ; Read low 16 bits of cluster index from directory entry offset 0x1A
-
-    ; 6. Convert file starting cluster number to physical LBA sector address
-    sub eax, 2                              ; Subtract 2-cluster offset for FAT cluster index alignment
-    movzx ebx, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster into EBX
-    mul ebx                                 ; Multiply cluster offset by sectors per cluster
-    add eax, [data_start_lba_32]            ; Add base Data Region LBA address          
-
-    ; 7. Read raw ELF32 file into staging memory buffer (0x100000)
-    mov ecx, 2048                           ; Set sector read count to load kernel image file
-    mov edi, STAGING_LOAD_ADDR              ; Point destination address to 1MB staging RAM buffer
-    call ata_lba_read                       ; Invoke disk driver to stream kernel sectors into RAM
-
-    ; 8. Verify ELF Magic (\x7F 'E' 'L' 'F')
     mov ebx, STAGING_LOAD_ADDR              ; Load address where raw ELF32 kernel was buffered into EBX
     cmp dword [ebx], 0x464C457F             ; Check for 4-byte ELF magic identifier (0x7F 'E' 'L' 'F')
     jne .elf_error                          ; Halt execution if staging buffer does not contain valid ELF
@@ -337,71 +275,7 @@ init_pm32:
 ; ==============================================================================
 ; ATA PIO Disk Driver (32-bit Mode)
 ; ==============================================================================
-ata_lba_read:
-    pushad                                  ; Save all 32-bit general-purpose registers
-    cld                                     ; Clear direction flag for string operations
-.read_loop:
-    push ecx                                ; Save remaining sector count
-    push eax                                ; Save current LBA address
-    push edi                                ; Save destination memory address
+%include "src/boot/bios/fat32.inc"
 
-    mov ebx, eax                            ; Copy LBA address to EBX
-    shr eax, 24                             ; Extract top 4 bits of LBA (bits 24-27)
-    or al, 0xE0                             ; Set LBA mode bit and master drive flag
-    mov dx, 0x1F6                           ; Port 0x1F6: Drive / Head Register
-    out dx, al                              ; Send drive selection and top LBA bits
-
-    mov al, 1                               ; Set read count to 1 sector per loop iteration
-    mov dx, 0x1F2                           ; Port 0x1F2: Sector Count Register
-    out dx, al                              ; Send sector count to port
-
-    mov eax, ebx                            ; Restore original LBA address from EBX
-    mov dx, 0x1F3                           ; Port 0x1F3: LBA Low Register (bits 0-7)
-    out dx, al                              ; Send low byte of LBA
-
-    shr eax, 8                              ; Shift LBA right by 8 bits
-    mov dx, 0x1F4                           ; Port 0x1F4: LBA Mid Register (bits 8-15)
-    out dx, al                              ; Send middle byte of LBA
-
-    shr eax, 8                              ; Shift LBA right by 8 bits
-    mov dx, 0x1F5                           ; Port 0x1F5: LBA High Register (bits 16-23)
-    out dx, al                              ; Send high byte of LBA
-
-    mov dx, 0x1F7                           ; Port 0x1F7: Command Register
-    mov al, 0x20                            ; Command 0x20: Read Sectors with retry
-    out dx, al                              ; Issue read command to disk controller
-
-    in al, dx                               ; Wait for controller state stabilization
-    in al, dx
-    in al, dx
-    in al, dx
-
-.wait_ready:
-    in al, dx                               ; Read status byte from port 0x1F7
-    test al, 0x80                           ; Check status bit 7 (BSY - Busy)
-    jnz .wait_ready                         ; Loop while controller is busy
-    test al, 0x21                           ; Check status bit 0 (ERR) or bit 5 (DF)
-    jnz .read_done                          ; Skip reading on hardware fault
-    test al, 0x08                           ; Check status bit 3 (DRQ - Data Request Ready)
-    jz .wait_ready                          ; Loop while data is not ready
-.read_done:
-
-    mov ecx, 256                            ; Set count to 256 words (512 bytes per sector)
-    mov dx, 0x1F0                           ; Port 0x1F0: Data Register
-    rep insw                                ; Read words from port DX into [EDI] buffer
-
-    pop edi                                 ; Restore destination memory address
-    pop eax                                 ; Restore current LBA address
-    pop ecx                                 ; Restore remaining sector count
-
-    add edi, 512                            ; Increment destination pointer by 512 bytes
-    inc eax                                 ; Increment LBA address to next sector
-    dec ecx                                 ; Decrement remaining sector count
-    jnz .read_loop                          ; Continue loop if sectors remain to be read
-
-    popad                                   ; Restore all 32-bit general-purpose registers
-    ret                                     ; Return from function
-
-data_start_lba_32 dd 0                      ; Reserved 4-byte storage for Data Region base LBA sector
 kernel_filename db KRNL32_FILE_MACRO        ; Target kernel filename injected via Makefile
 kernel_entry    dd 0                        ; Reserved 4-byte storage for kernel entry point address

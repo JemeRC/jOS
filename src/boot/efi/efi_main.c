@@ -288,46 +288,48 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     UINT32 DescriptorVersion = 0;
     EFI_MEMORY_DESCRIPTOR* EfiMap = 0;
 
-    // 1. Fetch initial memory map size requirements (adding buffer margin for dynamic allocation)
-    SystemTable->BootServices->GetMemoryMap(&MapSize, EfiMap, &MapKey, &DescriptorSize, &DescriptorVersion);
-    MapSize += 4096; 
-    UINT64 EstimatedEntryCount = MapSize / DescriptorSize;
-
-    // 2. Allocate buffers PRIOR to fetching the final map to avoid MapKey invalidation
-    SystemTable->BootServices->AllocatePool(2, MapSize, (void**)&EfiMap);
-    
+    SystemTable->BootServices->GetMemoryMap(&MapSize, EfiMap, &MapKey,
+                                             &DescriptorSize, &DescriptorVersion);
+    if (!MapSize || DescriptorSize < sizeof(EFI_MEMORY_DESCRIPTOR) ||
+        MapSize > ~(UINTN)0 - 4096) {
+        while (1) CPU_HALT();
+    }
+    UINTN capacity = MapSize + 4096;
+    UINTN max_count = capacity / sizeof(EFI_MEMORY_DESCRIPTOR);
+    Status = SystemTable->BootServices->AllocatePool(EfiLoaderData, capacity, (void**)&EfiMap);
+    if (EFI_ERROR(Status) || !EfiMap) {
+        while (1) CPU_HALT();
+    }
     MemoryDescriptor* UniversalMap = 0;
-    SystemTable->BootServices->AllocatePool(2, EstimatedEntryCount * sizeof(MemoryDescriptor), (void**)&UniversalMap);
-    
-    // 3. Fetch definitive system memory layout and MapKey required for handoff
-    SystemTable->BootServices->GetMemoryMap(&MapSize, EfiMap, &MapKey, &DescriptorSize, &DescriptorVersion);
-
-    // Calculate exact entry count returned from firmware
-    UINT64 EntryCount = MapSize / DescriptorSize;
-    
-    boot_info->MemoryMap.DescriptorsAddress = (UINT64)UniversalMap;
-    boot_info->MemoryMap.DescriptorCount    = EntryCount;
-    EFI_Print(SystemTable, L"[OK] Memory Map generated and Universal Map allocated.\r\n");
-
-    // ==========================================================================
-    // STEP 4: TERMINATE BOOT SERVICES & KERNEL HANDOFF
-    // ==========================================================================
-    EFI_Print(SystemTable, L">>> Terminating UEFI Boot Services. Starting the Kernel. <<<\r\n");
-    
-    // Shut down UEFI firmware services
-    Status = SystemTable->BootServices->ExitBootServices(ImageHandle, MapKey);
-    if (EFI_ERROR(Status)) {
-        // Fallback retry if firmware timer interrupts modified the memory map layout
-        SystemTable->BootServices->GetMemoryMap(&MapSize, EfiMap, &MapKey, &DescriptorSize, &DescriptorVersion);
-        Status = SystemTable->BootServices->ExitBootServices(ImageHandle, MapKey);
-        if (EFI_ERROR(Status)) {
-            while(1) CPU_HALT(); // Fatal handoff failure
-        }
+    Status = SystemTable->BootServices->AllocatePool(EfiLoaderData,
+        max_count * sizeof(MemoryDescriptor), (void**)&UniversalMap);
+    if (EFI_ERROR(Status) || !UniversalMap) {
+        while (1) CPU_HALT();
     }
 
-    // --------------------------------------------------------------------------
-    // FIRMWARE RENDERED INACTIVE: NO CONSOLE OR BOOT SERVICES AVAILABLE BEYOND THIS POINT
-    // --------------------------------------------------------------------------
+    // STEP 4. No firmware output or allocations between the final map and exit.
+    EFI_Print(SystemTable, L">>> Terminating UEFI Boot Services. Starting the Kernel. <<<\r\n");
+    UINTN EntryCount = 0;
+    for (UINT32 attempt = 0; attempt < 2; attempt++) {
+        MapSize = capacity;
+        Status = SystemTable->BootServices->GetMemoryMap(&MapSize, EfiMap, &MapKey,
+                                                         &DescriptorSize, &DescriptorVersion);
+        if (EFI_ERROR(Status) || !MapSize || MapSize > capacity ||
+            DescriptorSize < sizeof(EFI_MEMORY_DESCRIPTOR) || MapSize % DescriptorSize) {
+            while (1) CPU_HALT();
+        }
+        EntryCount = MapSize / DescriptorSize;
+        if (EntryCount > max_count) {
+            while (1) CPU_HALT();
+        }
+        Status = SystemTable->BootServices->ExitBootServices(ImageHandle, MapKey);
+        if (!EFI_ERROR(Status)) break;
+    }
+    if (EFI_ERROR(Status)) {
+        while (1) CPU_HALT();
+    }
+    boot_info->MemoryMap.DescriptorsAddress = (UINT64)UniversalMap;
+    boot_info->MemoryMap.DescriptorCount    = EntryCount;
 
     // Translate firmware memory map descriptors to architecture-agnostic OS descriptors
     for (UINT64 i = 0; i < EntryCount; i++) {
