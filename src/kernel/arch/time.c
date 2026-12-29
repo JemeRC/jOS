@@ -101,10 +101,13 @@ void time_delay_us(UINT64 us) {
     UINT64 start = time_arch_read_counter();
     UINT64 whole_sec = us / 1000000ULL;
     UINT64 rem_us    = us % 1000000ULL;
-    UINT64 wait_cnt  = (whole_sec * g_freq_hz) + ((rem_us * g_freq_hz) / 1000000ULL);
-    if (wait_cnt == 0ULL) {
-        wait_cnt = 1ULL;
-    }
+    // Round up the fractional second without overflowing the product.
+    UINT64 tail = rem_us * (g_freq_hz / 1000000ULL) +
+        (rem_us * (g_freq_hz % 1000000ULL) + 999999ULL) / 1000000ULL;
+    // The first counter transition can happen immediately after sampling.
+    UINT64 wait_cnt = ~0ULL;
+    if (whole_sec <= (~0ULL - tail - 1ULL) / g_freq_hz)
+        wait_cnt = whole_sec * g_freq_hz + tail + 1ULL;
     while ((time_arch_read_counter() - start) < wait_cnt) {
         __asm__ __volatile__("" : : : "memory");
     }

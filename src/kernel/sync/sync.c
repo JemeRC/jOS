@@ -52,7 +52,7 @@ void mutex_lock(Mutex* m) {
 
     if (m->owner == self) {
         PANIC("SYNC: recursive mutex_lock detected on task '%s'",
-              (self && self->name) ? self->name : "early");
+              self ? self->name : "early");
     }
     if (!sched_is_ready()) {
         PANIC("SYNC: mutex contention before sched_init");
@@ -64,7 +64,7 @@ void mutex_lock(Mutex* m) {
 
     if (!m->locked || m->owner != self) {
         PANIC("SYNC: mutex handoff invariant broken on task '%s'",
-              (self && self->name) ? self->name : "?");
+              self ? self->name : "?");
     }
     arch_irq_restore(flags);
 }
@@ -79,7 +79,7 @@ void mutex_unlock(Mutex* m) {
     }
     if (m->owner != self) {
         PANIC("SYNC: mutex_unlock called by non-owner task '%s'",
-              (self && self->name) ? self->name : "early");
+              self ? self->name : "early");
     }
 
     Task* next = wq_wake_one_locked(&m->waiters);

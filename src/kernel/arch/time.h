@@ -34,7 +34,7 @@ UINT32 time_get_irq(void);
 UINT64 time_get_ms(void);
 UINT64 time_get_us(void);
 
-// Busy-waits using the monotonic counter (safe with interrupts disabled).
+// Busy-waits on the counter. The x86 PIT backend requires IRQ0 enabled.
 void   time_delay_us(UINT64 us);
 
 // Sleeps using arch_wait_for_interrupt() until 'ms' milliseconds have elapsed.

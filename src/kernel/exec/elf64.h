@@ -23,6 +23,7 @@
 #define ELF_ERR_IO         -7
 #define ELF_ERR_TOOLARGE   -8
 #define ELF_ERR_SPAWN      -9
+#define ELF_ERR_NOENT     -10
 
 // Default user-space virtual memory bounds and stack geometry.
 #define ELF_USER_VA_MIN       0x0000000000001000ULL // Never map NULL page (0x0)

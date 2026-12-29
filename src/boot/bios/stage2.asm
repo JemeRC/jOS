@@ -340,7 +340,10 @@ init_pm32:
     cmp eax, 2                                ; Data clusters start at index 2
     jb .fs_error
 
+    mov dword [root_budget], 1024
 .root_cluster_loop:
+    dec dword [root_budget]
+    js .fs_error
     mov [current_cluster_32], eax             ; Save active root directory cluster index
 
     ; Convert cluster number to physical LBA
@@ -353,6 +356,7 @@ init_pm32:
     movzx ecx, byte [BPB_SECTORS_PER_CLUSTER] ; Sector count = one full cluster
     mov edi, ROOT_DIR_BUF                     ; Destination buffer address
     call ata_lba_read                         ; Read directory cluster from disk
+    jc .fs_error
 
     ; Scan all 32-byte directory entries in this cluster
     cld                                       ; Ensure forward string comparison direction
@@ -436,6 +440,7 @@ init_pm32:
 
 .read_kernel_chunk:
     call ata_lba_read                         ; Stream ECX sectors from LBA EAX into [EDI]
+    jc .fs_error
 
     add edi, esi                              ; Advance destination pointer by bytes per cluster
     mov edx, [kernel_remaining_32]            ; Reload remaining bytes
@@ -561,6 +566,7 @@ fat32_next_cluster:
     mov ecx, 1                                ; Read exactly 1 sector (512 bytes)
     mov edi, FAT_SECTOR_BUF                   ; Destination cache buffer address
     call ata_lba_read                         ; Load FAT sector from disk (preserves EAX)
+    jc .fat_done
     mov [cached_fat_lba_32], eax              ; Update cached FAT sector LBA
 
 .fat_cache_hit:
@@ -625,6 +631,8 @@ ata_lba_read:
     push edi                                  ; Save destination memory address
 
     mov ebx, eax                              ; Copy LBA address to EBX
+    cmp eax, 0x0FFFFFFF                       ; ATA LBA28
+    ja .read_error
     shr eax, 24                               ; Extract top 4 bits of LBA (bits 24-27)
     or al, 0xE0                               ; Set LBA mode bit and master drive flag
     mov dx, 0x1F6                             ; Port 0x1F6: Drive / Head Register
@@ -655,13 +663,21 @@ ata_lba_read:
     in al, dx
     in al, dx
 
+    mov ebp, 1000000
 .wait_ready:
-    in al, dx                                 ; Read status byte from port 0x1F7
-    test al, 0x80                             ; Check status bit 7 (BSY - Busy)
-    jnz .wait_ready                           ; Loop while controller is busy
-    test al, 0x08                             ; Check status bit 3 (DRQ - Data Request Ready)
-    jz .wait_ready                            ; Loop while data is not ready
+    in al, dx
+    test al, 0x80                             ; Ignore other bits while BSY
+    jnz .retry
+    test al, 0x21                             ; ERR or device fault
+    jnz .read_error
+    test al, 0x08                             ; DRQ
+    jnz .transfer
+.retry:
+    dec ebp
+    jnz .wait_ready
+    jmp .read_error
 
+.transfer:
     mov ecx, 256                              ; Set count to 256 words (512 bytes per sector)
     mov dx, 0x1F0                             ; Port 0x1F0: Data Register
     rep insw                                  ; Read words from port DX into [EDI] buffer
@@ -675,9 +691,59 @@ ata_lba_read:
     dec ecx                                   ; Decrement remaining sector count
     jnz .read_loop                            ; Continue loop if sectors remain to be read
 
-    popad                                     ; Restore all 32-bit general-purpose registers
-    ret                                       ; Return from function
+    popad
+    clc
+    ret
 
+.read_error:
+    ; Report the failed sector via COM1 even after VBE graphics mode starts.
+    mov esi, ata_message
+.message:
+    lodsb
+    test al, al
+    jz .sector
+    call .putc
+    jmp .message
+.sector:
+    mov ecx, 8
+.digit:
+    rol ebx, 4
+    mov eax, ebx
+    and eax, 15
+    mov al, [hex_digits + eax]
+    call .putc
+    loop .digit
+    mov al, 13
+    call .putc
+    mov al, 10
+    call .putc
+    pop edi
+    pop eax
+    pop ecx
+    popad
+    stc
+    ret
+
+.putc:
+    mov ah, al
+    mov dx, 0x3FD
+    mov ebp, 10000
+.tx_wait:
+    in al, dx
+    test al, 0x20
+    jnz .send
+    dec ebp
+    jnz .tx_wait
+    ret
+.send:
+    mov dx, 0x3F8
+    mov al, ah
+    out dx, al
+    ret
+
+ata_message         db 'jOS stage 2: ATA read failed at LBA 0x', 0
+hex_digits          db '0123456789ABCDEF'
+root_budget         dd 0
 fat_start_lba_32    dd 0                      ; Primary FAT starting LBA (Hidden + Reserved)
 data_start_lba_32   dd 0                      ; Data Region starting LBA
 cached_fat_lba_32   dd 0xFFFFFFFF             ; Currently cached FAT sector LBA (invalid sentinel)

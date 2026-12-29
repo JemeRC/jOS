@@ -142,7 +142,7 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
             }
         }
         for (UINT64 i = 1ULL; i <= count; i++) {
-            int tid = task_create("worker", demo_worker, (void*)(unsigned long)i, 0ULL);
+            int tid = task_create_detached("worker", demo_worker, (void*)(unsigned long)i, 0ULL);
             if (tid < 0) {
                 kprintf("[ERR] task_create failed at worker %llu\n",
                         (unsigned long long)i);
@@ -163,12 +163,11 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
 
 static void jShell_prompt(void) {
     console_set_color(FB_COLOR_CYAN, FB_COLOR_BLACK);
-    kprintf("jOS> ");
+    kprintf("jShell> ");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
 
-static void jShell_task_entry(void* arg) {
-    (void)arg;
+void jShell_run(void) {
     char   line[KSH_LINE_MAX];
     char*  argv[KSH_MAX_ARGS];
     UINT32 len          = 0U;
@@ -219,8 +218,4 @@ static void jShell_task_entry(void* arg) {
             }
         }
     }
-}
-
-int jShell_start(void) {
-    return task_create("jShell", jShell_task_entry, 0, 0ULL);
 }

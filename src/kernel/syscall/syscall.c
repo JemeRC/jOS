@@ -50,6 +50,7 @@ typedef char abi_chk_err_busy  [(SYS_ERR_BUSY        == VFS_ERR_BUSY)        ? 1
 typedef char abi_chk_err_nlong [(SYS_ERR_NAMETOOLONG == VFS_ERR_NAMETOOLONG) ? 1 : -1];
 typedef char abi_chk_err_nosys [(SYS_ERR_NOSYS       == VFS_ERR_NOSYS)       ? 1 : -1];
 typedef char abi_chk_err_fbig  [(SYS_ERR_FBIG        == VFS_ERR_FBIG)        ? 1 : -1];
+typedef char abi_chk_err_mfile [(SYS_ERR_MFILE       == VFS_ERR_MFILE)      ? 1 : -1];
 typedef char abi_chk_o_rd      [(SYS_O_RDONLY        == VFS_O_RDONLY)        ? 1 : -1];
 typedef char abi_chk_o_wr      [(SYS_O_WRONLY        == VFS_O_WRONLY)        ? 1 : -1];
 typedef char abi_chk_o_creat   [(SYS_O_CREAT         == VFS_O_CREAT)         ? 1 : -1];
@@ -116,12 +117,15 @@ static int copy_from_user(UINT64 user_addr, void* kdst, UINT64 len, int from_use
     return SYS_OK;
 }
 
-static int copy_to_user(UINT64 user_addr, const void* ksrc, UINT64 len, int from_user) {
+// With no source this walks the same writable mappings without modifying
+// them. Tasks own their page tables and cannot unmap them during a syscall.
+static int check_or_copy_output(UINT64 user_addr, const void* ksrc, UINT64 len, int from_user) {
     if (len == 0ULL) return SYS_OK;
-    if (user_addr == 0ULL || !ksrc) return SYS_ERR_FAULT;
+    if (user_addr == 0ULL) return SYS_ERR_FAULT;
 
     const UINT8* src = (const UINT8*)ksrc;
     if (!from_user) {
+        if (!src) return SYS_OK;
         UINT8* dst = (UINT8*)(unsigned long)user_addr;
         for (UINT64 i = 0ULL; i < len; i++) {
             dst[i] = src[i];
@@ -153,13 +157,21 @@ static int copy_to_user(UINT64 user_addr, const void* ksrc, UINT64 len, int from
             return SYS_ERR_FAULT;
         }
 
-        UINT8* dst = (UINT8*)(g_hhdm_offset + phys + off);
-        for (UINT64 i = 0ULL; i < chunk; i++) {
-            dst[i] = src[done + i];
+        if (src) {
+            UINT8* dst = (UINT8*)(g_hhdm_offset + phys + off);
+            for (UINT64 i = 0ULL; i < chunk; i++) dst[i] = src[done + i];
         }
         done += chunk;
     }
     return SYS_OK;
+}
+
+static int copy_to_user(UINT64 addr, const void* src, UINT64 len, int from_user) {
+    return check_or_copy_output(addr, src, len, from_user);
+}
+
+static int check_output(UINT64 addr, UINT64 len, int from_user) {
+    return check_or_copy_output(addr, 0, len, from_user);
 }
 
 static int copy_str_from_user(UINT64 user_addr, char* kdst,
@@ -230,6 +242,19 @@ static long sys_write(Task* self, int fd, UINT64 buf_user, UINT64 len, int from_
     if (len == 0ULL) return 0L;
     if (len > SYS_INT64_MAX) return SYS_ERR_INVAL;
 
+    // A single append must not be interleaved at bounce-buffer boundaries.
+    // Limit temporary storage and return a short count on very large writes.
+    if (f->node->type == VFS_NODE_FILE && (f->flags & VFS_O_APPEND) &&
+        len > SYS_BOUNCE_SIZE) {
+        UINT64 chunk = len < 65536ULL ? len : 65536ULL;
+        UINT8* data = kmalloc(chunk);
+        if (!data) return SYS_ERR_NOMEM;
+        int rc = copy_from_user(buf_user, data, chunk, from_user);
+        long written = rc == SYS_OK ? vfs_write(f, data, chunk) : rc;
+        kfree(data);
+        return written;
+    }
+
     UINT8  kbuf[SYS_BOUNCE_SIZE];
     UINT64 total = 0ULL;
 
@@ -267,6 +292,9 @@ static long sys_read(Task* self, int fd, UINT64 buf_user, UINT64 len, int from_u
         UINT64 chunk = len - total;
         if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
 
+        if (check_output(buf_user + total, chunk, from_user) != SYS_OK)
+            return total ? (long)total : SYS_ERR_FAULT;
+
         long n = vfs_read(f, kbuf, chunk);
         if (n < 0L) {
             return (total > 0ULL) ? (long)total : n;
@@ -294,16 +322,7 @@ static long sys_open(Task* self, UINT64 path_user, UINT32 flags, int from_user) 
     int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
     if (rc != SYS_OK) return rc;
 
-    VfsFile* f = 0;
-    rc = vfs_open(kpath, flags, &f);
-    if (rc != VFS_OK) return rc;
-
-    int fd = task_fd_install(self, f);
-    if (fd < 0) {
-        vfs_close(f);
-        return SYS_ERR_MFILE;
-    }
-    return (long)fd;
+    return task_fd_open(self, kpath, flags);
 }
 
 static long sys_close(Task* self, int fd) {
@@ -373,11 +392,14 @@ static long sys_readdir(Task* self, int fd, UINT64 ent_user, int from_user) {
     VfsFile* f = task_fd_get(self, fd);
     if (!f) return SYS_ERR_BADF;
 
-    VfsDirent vent;
+    if (check_output(ent_user, sizeof(SysDirent), from_user) != SYS_OK)
+        return SYS_ERR_FAULT;
+
+    VfsDirent vent = {0};
     int rc = vfs_readdir(f, &vent);
     if (rc <= 0) return rc;
 
-    SysDirent sent;
+    SysDirent sent = {0};
     sent.ino      = vent.ino;
     sent.type     = (UINT32)vent.type;
     sent.reserved = 0U;
@@ -399,7 +421,7 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
     int         argc = 0;
 
     if (argv_user != 0ULL) {
-        for (UINT32 i = 0U; i < SYS_ARGC_MAX; i++) {
+        for (UINT32 i = 0U; i <= SYS_ARGC_MAX; i++) {
             UINT64 uptr = 0ULL;
             rc = copy_from_user(argv_user + ((UINT64)i * sizeof(UINT64)),
                                 &uptr, sizeof(UINT64), from_user);
@@ -408,6 +430,10 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
                 return rc;
             }
             if (uptr == 0ULL) break;
+            if (i == SYS_ARGC_MAX) {
+                for (int j = 0; j < argc; j++) kfree(kargv[j]);
+                return SYS_ERR_INVAL;
+            }
 
             char* arg_buf = (char*)kmalloc(SYS_ARG_MAX);
             if (!arg_buf) {
@@ -441,7 +467,9 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
     }
 
     if (erc != ELF_OK) {
-        if (erc == ELF_ERR_IO)    return SYS_ERR_NOENT;
+        if (erc == ELF_ERR_NOENT) return SYS_ERR_NOENT;
+        if (erc == ELF_ERR_SPAWN) return SYS_ERR_BUSY;
+        if (erc == ELF_ERR_TOOLARGE) return SYS_ERR_FBIG;
         if (erc == ELF_ERR_NOMEM) return SYS_ERR_NOMEM;
         return SYS_ERR_INVAL;
     }
@@ -450,6 +478,8 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
 
 static long sys_wait(int pid, UINT64 out_code_user, int from_user) {
     if (pid < 2) return SYS_ERR_INVAL;
+    if (out_code_user && check_output(out_code_user, sizeof(int), from_user) != SYS_OK)
+        return SYS_ERR_FAULT;
 
     int code = 0;
     if (!task_join_code(pid, &code)) {

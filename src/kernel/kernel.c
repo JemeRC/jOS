@@ -528,6 +528,30 @@ static void preempt_worker(void* arg) {
     }
 }
 
+static void status_worker(void* arg) {
+    if (strcmp(task_current()->name, "status") != 0) PANIC("SCHED: task name changed");
+    task_exit_code((int)(UINT64)arg);
+}
+
+static void join_smoke_test(void) {
+    int stale = -1;
+    for (int reverse = 0; reverse < 2; reverse++) {
+        char name[] = "status";
+        int a = task_create(name, status_worker, (void*)19UL, 0);
+        int b = task_create(name, status_worker, (void*)37UL, 0);
+        name[0] = 'X';
+        if (a < 0 || b < 0 || task_join(stale)) PANIC("SCHED: invalid task handle");
+        task_yield(); // Let both exit before either status is consumed.
+        task_reap_dead();
+        int first, second;
+        if (!task_join_code(reverse ? b : a, &first) ||
+            !task_join_code(reverse ? a : b, &second) ||
+            first != (reverse ? 37 : 19) || second != (reverse ? 19 : 37) ||
+            task_join(a) || task_join(b)) PANIC("SCHED: lost or repeated exit status");
+        stale = a;
+    }
+}
+
 static void sched_smoke_test(void) {
     sched_init();
 
@@ -536,6 +560,7 @@ static void sched_smoke_test(void) {
     g_coop_b = 0ULL;
     sched_set_preempt(0);
 
+    join_smoke_test();
     int ca = task_create("coop_a", coop_worker, (void*)&g_coop_a, 0);
     int cb = task_create("coop_b", coop_worker, (void*)&g_coop_b, 0);
     if (ca < 0 || cb < 0) {
@@ -786,6 +811,10 @@ static void vfs_smoke_test(void) {
     }
     vfs_close(f);
 
+    if (vfs_open("/etc/motd", VFS_O_RDONLY | VFS_O_TRUNC, &f) != VFS_ERR_ACCESS) {
+        PANIC("VFS test failed: read-only truncate accepted");
+    }
+
     // 3. Duplicate creation, access checks, path normalization, and seek.
     if (vfs_open("/etc/motd", VFS_O_RDWR | VFS_O_CREAT | VFS_O_EXCL, &f) != VFS_ERR_EXIST) {
         PANIC("VFS test failed: O_EXCL did not fail on existing file");
@@ -838,9 +867,13 @@ static void vfs_smoke_test(void) {
     if (vfs_open("/tmp/test", VFS_O_WRONLY | VFS_O_APPEND, &f) != VFS_OK) {
         PANIC("VFS test failed: open append failed");
     }
-    if (vfs_write(f, "!", 1ULL) != 1L) {
+    VfsFile* other = 0;
+    if (vfs_open("/tmp/test", VFS_O_WRONLY | VFS_O_APPEND, &other) != VFS_OK ||
+        vfs_write(f, "!", 1ULL) != 1L || vfs_write(other, "?", 1ULL) != 1L ||
+        vfs_write(f, ".", 1ULL) != 1L) {
         PANIC("VFS test failed: append write failed");
     }
+    vfs_close(other);
     vfs_close(f);
 
     if (vfs_unlink("/tmp") != VFS_ERR_NOTEMPTY) {
@@ -856,7 +889,7 @@ static void vfs_smoke_test(void) {
     if (vfs_stat("/tmp/test", &st) != VFS_ERR_NOENT) {
         PANIC("VFS test failed: unlinked file still visible in namespace");
     }
-    if (vfs_read(f, rbuf, 6ULL) != 6L || rbuf[0] != 'h' || rbuf[5] != '!') {
+    if (vfs_read(f, rbuf, 8ULL) != 8L || memcmp(rbuf, "hello!?.", 8) != 0) {
         PANIC("VFS test failed: open-while-unlinked readback mismatch");
     }
     if (vfs_truncate(f, 0ULL) != VFS_OK) {
@@ -989,6 +1022,9 @@ static void syscall_test_worker(void* arg) {
     if (syscall_dispatch_kernel(SYS_SEEK, (UINT64)fd, 0ULL, SYS_SEEK_SET, 0, 0, 0) != 0L) {
         PANIC("SYSCALL test failed: SYS_SEEK failed");
     }
+    if (syscall_dispatch_from_user(SYS_READ, (UINT64)fd, 0, 1, 0, 0, 0) != SYS_ERR_FAULT) {
+        PANIC("SYSCALL test failed: bad read destination accepted");
+    }
     if (syscall_dispatch_kernel(SYS_READ, (UINT64)fd,
                                 (UINT64)(unsigned long)rbuf, sizeof(rbuf), 0, 0, 0)
         != (long)sizeof(rbuf)) {
@@ -1022,6 +1058,7 @@ static void syscall_test_worker(void* arg) {
                                        SYS_O_RDONLY, 0, 0, 0, 0);
     SysDirent ent;
     if (dfd < 0L ||
+        syscall_dispatch_from_user(SYS_READDIR, (UINT64)dfd, ~0ULL, 0, 0, 0, 0) != SYS_ERR_FAULT ||
         syscall_dispatch_kernel(SYS_READDIR, (UINT64)dfd,
                                 (UINT64)(unsigned long)&ent, 0, 0, 0, 0) != 1L ||
         syscall_dispatch_kernel(SYS_READDIR, (UINT64)dfd,
@@ -1029,13 +1066,6 @@ static void syscall_test_worker(void* arg) {
         PANIC("SYSCALL test failed: SYS_READDIR mismatch");
     }
     syscall_dispatch_kernel(SYS_CLOSE, (UINT64)dfd, 0, 0, 0, 0, 0);
-
-    if (syscall_dispatch_kernel(SYS_UNLINK, (UINT64)(unsigned long)"/systest/hello.txt",
-                                0, 0, 0, 0, 0) != SYS_OK ||
-        syscall_dispatch_kernel(SYS_UNLINK, (UINT64)(unsigned long)"/systest",
-                                0, 0, 0, 0, 0) != SYS_OK) {
-        PANIC("SYSCALL test failed: SYS_UNLINK cleanup failed");
-    }
 
     // Verify FD table limit (SYS_ERR_MFILE) with zero leaked handles.
     int extra_fds[TASK_MAX_FDS];
@@ -1051,8 +1081,24 @@ static void syscall_test_worker(void* arg) {
         PANIC("SYSCALL test failed: expected %u extra fds, got %u",
               TASK_MAX_FDS - 3U, opened);
     }
+    VfsStat unchanged;
+    if (syscall_dispatch_kernel(SYS_OPEN, (UINT64)"/systest/hello.txt",
+                                SYS_O_WRONLY | SYS_O_TRUNC, 0, 0, 0, 0) != SYS_ERR_MFILE ||
+        vfs_stat("/systest/hello.txt", &unchanged) != VFS_OK || unchanged.size != sizeof(wbuf) ||
+        syscall_dispatch_kernel(SYS_OPEN, (UINT64)"/systest/new",
+                                SYS_O_WRONLY | SYS_O_CREAT, 0, 0, 0, 0) != SYS_ERR_MFILE ||
+        vfs_stat("/systest/new", &unchanged) != VFS_ERR_NOENT) {
+        PANIC("SYSCALL test failed: failed open changed filesystem");
+    }
     for (UINT32 i = 0U; i < opened; i++) {
         syscall_dispatch_kernel(SYS_CLOSE, (UINT64)extra_fds[i], 0, 0, 0, 0, 0);
+    }
+
+    if (syscall_dispatch_kernel(SYS_UNLINK, (UINT64)(unsigned long)"/systest/hello.txt",
+                                0, 0, 0, 0, 0) != SYS_OK ||
+        syscall_dispatch_kernel(SYS_UNLINK, (UINT64)(unsigned long)"/systest",
+                                0, 0, 0, 0, 0) != SYS_OK) {
+        PANIC("SYSCALL test failed: SYS_UNLINK cleanup failed");
     }
 
     // User-pointer validation checks (must reject NULL, kernel stack, overflow).
@@ -1288,39 +1334,52 @@ extern const UINT8 g_cat_elf_end[];
 extern const UINT8 g_sh_elf_start[];
 extern const UINT8 g_sh_elf_end[];
 
-static void install_user_bin(const char* path, const UINT8* start, const UINT8* end) {
-    UINT64 size = (UINT64)(end - start);
-    if (size == 0ULL) {
-        PANIC("USER bin install failed: %s is empty", path);
-    }
-
+static int install_user_bin(const char* path, const UINT8* start, const UINT8* end) {
+    if ((UINT64)end <= (UINT64)start) return VFS_ERR_INVAL;
+    UINT64 size = (UINT64)end - (UINT64)start;
     VfsFile* f = 0;
-    if (vfs_open(path, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
-        PANIC("USER bin install failed: cannot create %s", path);
-    }
-
-    UINT64 written = 0ULL;
-    while (written < size) {
-        long n = vfs_write(f, start + written, size - written);
-        if (n <= 0L) {
-            PANIC("USER bin install failed: short write to %s", path);
-        }
-        written += (UINT64)n;
-    }
+    int rc = vfs_open(path, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_EXCL, &f);
+    if (rc != VFS_OK) return rc;
+    long n = vfs_write(f, start, size);
     vfs_close(f);
+    if (n == (long)size) return VFS_OK;
+    vfs_unlink(path);
+    return n < 0 ? (int)n : VFS_ERR_INVAL;
 }
 
-static void elf64_smoke_test(UINT64 hhdm_offset) {
-    elf64_init(hhdm_offset);
-
-    UINT64 elf_size = (UINT64)(g_hello_elf_end - g_hello_elf_start);
-    if (elf_size == 0ULL) {
-        PANIC("ELF64 test failed: embedded /bin/hello is empty");
+static int install_user_bins(void) {
+    static const struct {
+        const char* path;
+        const UINT8* start;
+        const UINT8* end;
+    } bins[] = {
+        { "/bin/hello", g_hello_elf_start, g_hello_elf_end },
+        { "/bin/echo",  g_echo_elf_start,  g_echo_elf_end },
+        { "/bin/ls",    g_ls_elf_start,    g_ls_elf_end },
+        { "/bin/cat",   g_cat_elf_start,   g_cat_elf_end },
+        { "/bin/sh",    g_sh_elf_start,    g_sh_elf_end },
+    };
+    int rc = vfs_mkdir("/bin");
+    if (rc != VFS_OK && rc != VFS_ERR_EXIST) {
+        kprintf("[ERR] Cannot create /bin (%d)\n", rc);
+        return 0;
     }
+    for (UINT32 i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
+        rc = install_user_bin(bins[i].path, bins[i].start, bins[i].end);
+        if (rc != VFS_OK) {
+            kprintf("[ERR] Cannot install %s (%d)\n", bins[i].path, rc);
+            return 0;
+        }
+    }
+    return 1;
+}
 
+static int elf64_smoke_test(void) {
+    UINT64 elf_size = (UINT64)g_hello_elf_end - (UINT64)g_hello_elf_start;
     // Negative parser guard tests (must fail cleanly without leaking pages).
     Elf64LoadResult bad_res;
     UINT8 bad_buf[128];
+    if (elf_size < sizeof(bad_buf)) return 0;
     memset(bad_buf, 0, sizeof(bad_buf));
     if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != ELF_ERR_FORMAT) {
         PANIC("ELF64 test failed: zeroed header was not rejected");
@@ -1333,36 +1392,18 @@ static void elf64_smoke_test(UINT64 hhdm_offset) {
         PANIC("ELF64 test failed: wrong e_machine was not rejected");
     }
 
-    // Install /bin/hello into VFS (tmpfs).
-    int mrc = vfs_mkdir("/bin");
-    if (mrc != VFS_OK && mrc != VFS_ERR_EXIST) {
-        PANIC("ELF64 test failed: vfs_mkdir('/bin') returned %d", mrc);
-    }
-
-    VfsFile* f = 0;
-    if (vfs_open("/bin/hello", VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
-        PANIC("ELF64 test failed: cannot create /bin/hello");
-    }
-    UINT64 written = 0ULL;
-    while (written < elf_size) {
-        long n = vfs_write(f, g_hello_elf_start + written, elf_size - written);
-        if (n <= 0L) PANIC("ELF64 test failed: short write to /bin/hello");
-        written += (UINT64)n;
-    }
-    vfs_close(f);
-
     // Load and execute /bin/hello directly from VFS.
     int tid = -1;
     int rc  = elf64_spawn("/bin/hello", "hello", &tid);
     if (rc != ELF_OK || tid < 0) {
-        PANIC("ELF64 test failed: elf64_spawn('/bin/hello') -> %s (%d)",
-              elf64_strerror(rc), rc);
+        kprintf("[ERR] Cannot start hello (%s)\n", elf64_strerror(rc));
+        return 0;
     }
 
     int exit_code = -1;
     if (!task_join_code(tid, &exit_code) || exit_code != 100) {
-        PANIC("ELF64 test failed: /bin/hello exited with %d (expected 100)",
-              exit_code);
+        kprintf("[ERR] hello exited with %d (expected 100)\n", exit_code);
+        return 0;
     }
 
     if (!kheap_validate()) {
@@ -1373,6 +1414,24 @@ static void elf64_smoke_test(UINT64 hhdm_offset) {
     kprintf("[OK] ELF64 smoke test passed (/bin/hello, %llu bytes, exit=%d OK)\n",
             (unsigned long long)elf_size, exit_code);
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
+    return 1;
+}
+
+// The boot task owns the console session. Never start a second reader while
+// the user shell is alive. A user fault exits with status -1 on all targets.
+static void run_user_shell(void) {
+    int tid = -1;
+    int rc = elf64_spawn("/bin/sh", "sh", &tid);
+    if (rc != ELF_OK) {
+        kprintf("[ERR] Cannot start /bin/sh (%s)\n", elf64_strerror(rc));
+        return;
+    }
+    int status;
+    if (!task_join_code(tid, &status)) {
+        kprintf("[ERR] Lost shell task %d\n", tid);
+        return;
+    }
+    kprintf("\n[INFO] /bin/sh exited (status %d)\n", status);
 }
 
 // ==============================================================================
@@ -1468,8 +1527,9 @@ static void kernel_main(void* arg) {
     // 11. Run real isolated Ring 3 / EL0 / U-mode smoke tests.
     user_mode_smoke_test(bi->HhdmOffset);
 
-    // 12. Initialize ELF64 loader, install /bin/hello into VFS, and execute it.
-    elf64_smoke_test(bi->HhdmOffset);
+    // 12. Prepare the user programs before giving the console to /bin/sh.
+    elf64_init(bi->HhdmOffset);
+    int user_ready = install_user_bins() && elf64_smoke_test();
 
     input_init();
     if (!arch_input_init(bi->HhdmOffset)) {
@@ -1477,10 +1537,9 @@ static void kernel_main(void* arg) {
         kprintf("[SKIP] Hardware RX input not yet wired on %s\n", ARCH_NAME);
         console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     }
-    if (jShell_start() < 0) {
-        PANIC("jShell: failed to start shell task");
-    }
-    task_exit(); // Hand the CPU over to jShell + idle permanently.
+    if (user_ready) run_user_shell();
+    kprintf("[INFO] Switching to kernel recovery shell\n");
+    jShell_run();
 
     // Optional manual fault-protection tests (uncomment one at a time):
     // *(volatile UINT32*)_rodata_start = 0x1234;

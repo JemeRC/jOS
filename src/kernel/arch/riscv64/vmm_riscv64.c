@@ -206,12 +206,20 @@ void vmm_arch_init(UINT64 hhdm_offset) {
 //   0x0C201000 -> PLIC context 1 threshold (+0x00) & claim/complete (+0x04)
 //   0x10000000 -> NS16550A UART0
 void vmm_arch_map_platform_mmio(void) {
-    vmm_arch_map_4kb(g_hhdm_offset + 0x02004000ULL, 0x02004000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x0200B000ULL, 0x0200B000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x0C000000ULL, 0x0C000000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x0C002000ULL, 0x0C002000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x0C201000ULL, 0x0C201000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x10000000ULL, 0x10000000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
+    static const UINT64 pages[] = {
+        0x02004000ULL,
+        0x0200B000ULL,
+        0x0C000000ULL,
+        0x0C002000ULL,
+        0x0C201000ULL,
+        0x10000000ULL
+    };
+    for (UINT32 i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        if (!vmm_arch_map_4kb(g_hhdm_offset + pages[i], pages[i],
+                              VMM_FLAG_WRITE | VMM_FLAG_DEVICE)) {
+            PANIC("VMM: cannot map MMIO page 0x%llx", (unsigned long long)pages[i]);
+        }
+    }
 }
 
 // Maps one 4 KiB leaf page at 'virt' -> 'phys' inside L0, splitting an

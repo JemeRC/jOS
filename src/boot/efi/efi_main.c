@@ -710,8 +710,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         EFI_Print(SystemTable, L"[FAIL] Graphics Output Protocol (GOP) unsupported.\r\n");
         while (1) CPU_HALT();
     }
-    if (GOP->Mode->Info->PixelFormat == EFI_PIXEL_BLT_ONLY) {
-        EFI_Print(SystemTable, L"[FAIL] GOP PixelBltOnly mode is not supported.\r\n");
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* info = GOP->Mode->Info;
+    UINT32 format = TranslateGopPixelFormat(info);
+    if (format == FB_FORMAT_UNKNOWN || !GOP->Mode->FrameBufferBase ||
+        !info->HorizontalResolution || !info->VerticalResolution ||
+        info->PixelsPerScanLine < info->HorizontalResolution ||
+        info->PixelsPerScanLine > (0xFFFFFFFFU / 4U) ||
+        (UINT64)info->PixelsPerScanLine * 4U * info->VerticalResolution >
+            GOP->Mode->FrameBufferSize) {
+        EFI_Print(SystemTable, L"[FAIL] Unsupported GOP pixel format or dimensions.\r\n");
         while (1) CPU_HALT();
     }
 
@@ -721,7 +728,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     boot_info->Framebuffer.Height      = GOP->Mode->Info->VerticalResolution;
     boot_info->Framebuffer.Pitch       = GOP->Mode->Info->PixelsPerScanLine * 4;
     boot_info->Framebuffer.Bpp         = 32;
-    boot_info->Framebuffer.Format      = TranslateGopPixelFormat(GOP->Mode->Info);
+    boot_info->Framebuffer.Format      = format;
     boot_info->Framebuffer.Reserved    = 0;
     EFI_Print(SystemTable, L"[OK] Framebuffer initialized.\r\n");
 

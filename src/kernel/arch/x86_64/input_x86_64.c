@@ -224,21 +224,17 @@ static int x64_ps2_init(void) {
     UINT64 flags = arch_irq_save();
     ps2_flush_output();
 
-    // Ensure port 1 clock is enabled, IRQ1 is enabled, and Set 1 translation is on.
-    if (ps2_wait_write()) {
-        outb(PS2_CMD_PORT, 0x20U);
-        if (ps2_wait_read()) {
-            UINT8 cfg = inb(PS2_DATA_PORT);
-            cfg |= 0x41U;          // bit 0 = IRQ1 enable, bit 6 = Set 1 translation
-            cfg &= (UINT8)~0x10U;  // bit 4 = 0 (enable first PS/2 port clock)
-            if (ps2_wait_write()) {
-                outb(PS2_CMD_PORT, 0x60U);
-                if (ps2_wait_write()) {
-                    outb(PS2_DATA_PORT, cfg);
-                }
-            }
-        }
-    }
+    if (!ps2_wait_write()) goto timeout;
+    outb(PS2_CMD_PORT, 0x20U);
+    if (!ps2_wait_read()) goto timeout;
+    UINT8 cfg = inb(PS2_DATA_PORT);
+    cfg |= 0x41U;          // Enable IRQ1 and Set 1 translation.
+    cfg &= (UINT8)~0x10U;  // Enable port 1 clock.
+    if (!ps2_wait_write()) goto timeout;
+    outb(PS2_CMD_PORT, 0x60U);
+    if (!ps2_wait_write()) goto timeout;
+    outb(PS2_DATA_PORT, cfg);
+    if (!ps2_wait_write()) goto timeout;
 
     ps2_flush_output();
     pic_unmask_master_irq(X64_IRQ1_LINE);
@@ -246,6 +242,13 @@ static int x64_ps2_init(void) {
 
     kprintf("[OK] x86_64 PS/2 keyboard armed (irq=1, vec=%u)\n", X64_IRQ1_VECTOR);
     return 1;
+
+timeout:
+    outb(PIC1_DATA, (UINT8)(inb(PIC1_DATA) | (1U << X64_IRQ1_LINE)));
+    irq_unregister(X64_IRQ1_VECTOR);
+    arch_irq_restore(flags);
+    kprintf("[WARN] PS/2 initialization timed out, IRQ1 disabled\n");
+    return 0;
 }
 
 int arch_input_init(UINT64 hhdm_offset) {

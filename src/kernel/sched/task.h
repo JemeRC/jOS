@@ -16,6 +16,7 @@
 #define SCHED_MAX_TASKS          32U
 #define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
 #define SCHED_DEFAULT_QUANTUM    2U   // 2 ticks = 20 ms at 100 Hz
+#define TASK_NAME_MAX            64U
 #define TASK_MAX_FDS             16U
 
 typedef enum {
@@ -42,7 +43,9 @@ struct Task {
     UINT32          id;
     int             used;
     TaskState       state;
-    const char*     name;
+    char            name[TASK_NAME_MAX];
+    UINT32          parent_id;
+    int             detached;           // Reclaim on exit without waiting for join
 
     UINT64          sp;                 // Saved SP for arch_context_switch()
     UINT8*          stack_base;         // Heap-allocated base (NULL for boot task)
@@ -74,6 +77,7 @@ void   sched_init(void);
 int    sched_is_ready(void);
 
 int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
+int    task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_user(const char* name, UINT64 as_root_phys,
                         UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size);
 
@@ -102,7 +106,8 @@ void   sched_dump_tasks(void);
 
 // ---- Per-task VFS file descriptor helpers ----
 int             task_fd_init_stdio(Task* t);
-int             task_fd_install(Task* t, struct VfsFile* file);
+// Returns the new descriptor, or a negative VFS error.
+int             task_fd_open(Task* t, const char* path, UINT32 flags);
 struct VfsFile* task_fd_get(Task* t, int fd);
 int             task_fd_close(Task* t, int fd);
 void            task_fd_close_all(Task* t);

@@ -98,7 +98,7 @@ void riscv64_trap_dispatch(RiscvTrapFrame* f) {
         }
 
         Task* cur = task_current();
-        const char* tname = (cur && cur->name) ? cur->name : "user";
+        const char* tname = cur ? cur->name : "user";
         UINT32 tid = cur ? cur->id : 0U;
         kprintf("[USER FAULT] riscv64 pid=%u name='%s' scause=%llu "
                 "sepc=0x%016llx stval=0x%016llx -> killed\n",

@@ -180,10 +180,7 @@ void console_set_color(UINT32 fg, UINT32 bg) {
 
 // Outputs one character to serial unconditionally, then updates the on-screen
 // text grid if a video backend is active. Handles basic terminal control codes.
-void console_putc(char c) {
-    // Always mirror to serial so host debug logs match screen output verbatim.
-    serial_putc(c);
-
+static void screen_putc(char c) {
     // Nothing further to draw when running in serial-only (0x0 grid) mode.
     if (g_cols == 0 || g_rows == 0) return;
 
@@ -212,7 +209,7 @@ void console_putc(char c) {
     if (c == '\t') {
         UINT32 spaces = TAB_WIDTH - (g_cur_col % TAB_WIDTH);
         for (UINT32 i = 0; i < spaces; i++) {
-            console_putc(' ');
+            screen_putc(' ');
         }
         return;
     }
@@ -223,6 +220,11 @@ void console_putc(char c) {
     }
     screen_put_at(c, g_cur_col, g_cur_row);
     g_cur_col++;
+}
+
+void console_putc(char c) {
+    serial_putc(c);
+    screen_putc(c);
 }
 
 // Writes a null-terminated C string character by character, ignoring NULL.

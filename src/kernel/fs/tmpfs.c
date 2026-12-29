@@ -121,16 +121,19 @@ static long tmpfs_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len) {
     return (long)to_read;
 }
 
-static long tmpfs_write(VfsNode* node, UINT64 offset, const void* buf, UINT64 len) {
+static long tmpfs_write_common(VfsNode* node, UINT64 offset, const void* buf,
+                               UINT64 len, UINT64* append_end) {
     TmpfsNode* tn = (TmpfsNode*)node->fs_data;
     if (!tn || node->type != VFS_NODE_FILE) return VFS_ERR_ISDIR;
+    mutex_lock(&g_tmpfs_lock);
+    if (append_end) offset = node->size;
     if (offset > TMPFS_MAX_FILE_SIZE || len > (TMPFS_MAX_FILE_SIZE - offset)) {
+        mutex_unlock(&g_tmpfs_lock);
         return VFS_ERR_FBIG;
     }
 
     UINT64 end = offset + len;
 
-    mutex_lock(&g_tmpfs_lock);
     int rc = tmpfs_ensure_capacity_locked(tn, end);
     if (rc != VFS_OK) {
         mutex_unlock(&g_tmpfs_lock);
@@ -144,8 +147,17 @@ static long tmpfs_write(VfsNode* node, UINT64 offset, const void* buf, UINT64 le
     if (end > node->size) {
         node->size = end;
     }
+    if (append_end) *append_end = end;
     mutex_unlock(&g_tmpfs_lock);
     return (long)len;
+}
+
+static long tmpfs_write(VfsNode* node, UINT64 off, const void* buf, UINT64 len) {
+    return tmpfs_write_common(node, off, buf, len, 0);
+}
+
+static long tmpfs_append(VfsNode* node, const void* buf, UINT64 len, UINT64* end) {
+    return tmpfs_write_common(node, 0, buf, len, end);
 }
 
 static int tmpfs_truncate(VfsNode* node, UINT64 new_size) {
@@ -317,6 +329,7 @@ static void tmpfs_release(VfsNode* node) {
 static const VfsOps g_tmpfs_ops = {
     .read     = tmpfs_read,
     .write    = tmpfs_write,
+    .append   = tmpfs_append,
     .truncate = tmpfs_truncate,
     .stat     = tmpfs_stat,
     .lookup   = tmpfs_lookup,

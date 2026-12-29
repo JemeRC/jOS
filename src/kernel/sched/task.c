@@ -56,7 +56,7 @@ static void task_trampoline_entry(void) {
 static void task_reap_dead_locked(void) {
     for (UINT32 i = 2U; i < SCHED_MAX_TASKS; i++) {
         Task* t = &g_tasks[i];
-        if (t->used && t->state == TASK_DEAD &&
+        if (t->used && t->detached && t->state == TASK_DEAD &&
             t->joiner_count == 0U && t->join_waiters.head == 0 && t != g_current) {
             if (t->stack_base) {
                 kfree(t->stack_base);
@@ -64,8 +64,10 @@ static void task_reap_dead_locked(void) {
             if (t->as_root_phys != 0ULL) {
                 vmm_arch_user_destroy(t->as_root_phys);
             }
+            // Preserve the slot in the low bits but invalidate old handles.
+            UINT32 next = t->id + SCHED_MAX_TASKS;
             memset(t, 0, sizeof(Task));
-            t->id    = i;
+            t->id    = next <= 0x7FFFFFFFU ? next : i;
             t->state = TASK_UNUSED;
         }
     }
@@ -166,11 +168,14 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     UINT64 stack_top = ((UINT64)(unsigned long)stack + stack_size) & ~15ULL;
 
     Task* t = &g_tasks[slot];
+    UINT32 id = t->id;
     memset(t, 0, sizeof(Task));
-    t->id           = slot;
+    t->id           = id;
+    t->parent_id    = g_current->id;
     t->used         = 1;
     t->state        = TASK_READY;
-    t->name         = name ? name : "task";
+    if (!name) name = "task";
+    memcpy(t->name, name, strnlen(name, sizeof(t->name) - 1U));
     t->stack_base   = stack;
     t->stack_size   = stack_size;
     t->kstack_top   = stack_top;
@@ -215,7 +220,7 @@ void wq_wait_locked(WaitQueue* wq) {
     }
     if (g_current->waiting_on != 0) {
         PANIC("SCHED: task '%s' is already queued on a WaitQueue",
-              g_current->name ? g_current->name : "?");
+              g_current->name);
     }
 
     g_current->wait_next  = 0;
@@ -242,7 +247,7 @@ Task* wq_wake_one_locked(WaitQueue* wq) {
 
     if (t->waiting_on != wq) {
         PANIC("SCHED: WaitQueue link mismatch while waking task '%s'",
-              t->name ? t->name : "?");
+              t->name);
     }
     t->wait_next  = 0;
     t->waiting_on = 0;
@@ -330,19 +335,19 @@ int task_fd_init_stdio(Task* t) {
     return VFS_OK;
 }
 
-int task_fd_install(Task* t, struct VfsFile* file) {
-    if (!t || !file) return -1;
-
-    UINT64 flags = arch_irq_save();
+// Only the running task can open descriptors in its private table. It
+// cannot issue a second open while blocked in the VFS.
+int task_fd_open(Task* t, const char* path, UINT32 flags) {
+    if (!t || t != g_current) return VFS_ERR_INVAL;
     for (UINT32 i = 0U; i < TASK_MAX_FDS; i++) {
-        if (t->fds[i] == 0) {
-            t->fds[i] = file;
-            arch_irq_restore(flags);
-            return (int)i;
-        }
+        if (t->fds[i]) continue;
+        VfsFile* file = 0;
+        int rc = vfs_open(path, flags, &file);
+        if (rc != VFS_OK) return rc;
+        t->fds[i] = file;
+        return (int)i;
     }
-    arch_irq_restore(flags);
-    return -1;
+    return VFS_ERR_MFILE;
 }
 
 struct VfsFile* task_fd_get(Task* t, int fd) {
@@ -407,7 +412,7 @@ void sched_init(void) {
     Task* boot         = &g_tasks[0];
     boot->used         = 1;
     boot->state        = TASK_RUNNING;
-    boot->name         = "boot";
+    memcpy(boot->name, "boot", sizeof("boot"));
     boot->stack_base   = 0;
     boot->stack_size   = 0;
     boot->kstack_top   = vmm_get_kernel_stack_top();
@@ -438,13 +443,26 @@ int sched_is_ready(void) {
     return g_sched_ready;
 }
 
-int task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size) {
+static int create_thread(const char* name, TaskEntry entry, void* arg,
+                         UINT64 stack_size, int detached) {
     if (!g_sched_ready) return -1;
     UINT64 flags = arch_irq_save();
     task_reap_dead_locked();
     int tid = task_alloc_slot_locked(name, entry, arg, stack_size, SCHED_MAX_TASKS);
+    if (tid >= 0) {
+        g_tasks[tid].detached = detached;
+        tid = (int)g_tasks[tid].id;
+    }
     arch_irq_restore(flags);
     return tid;
+}
+
+int task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size) {
+    return create_thread(name, entry, arg, stack_size, 0);
+}
+
+int task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size) {
+    return create_thread(name, entry, arg, stack_size, 1);
 }
 
 static void user_task_trampoline(void* arg) {
@@ -473,6 +491,7 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     }
 
     Task* t = &g_tasks[tid];
+    tid = (int)t->id;
     // Hold in TASK_BLOCKED while opening stdio so the scheduler cannot run it
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
@@ -533,6 +552,11 @@ void task_exit_code(int code) {
     task_fd_close_all(g_current);
 
     arch_disable_interrupts();
+    // A departed parent can no longer collect its children's statuses.
+    for (UINT32 i = 2U; i < SCHED_MAX_TASKS; i++) {
+        if (g_tasks[i].used && g_tasks[i].parent_id == g_current->id)
+            g_tasks[i].detached = 1;
+    }
     g_current->exit_code = code;
     g_current->state     = TASK_DEAD;
     g_need_resched       = 0;
@@ -547,19 +571,13 @@ void task_exit(void) {
 }
 
 int task_join_code(int tid, int* out_code) {
-    if (!g_sched_ready || tid < 2 || (UINT32)tid >= SCHED_MAX_TASKS) {
-        return 0;
-    }
-    if (g_current && g_current->id == (UINT32)tid) {
-        return 0;
-    }
-
+    if (!g_sched_ready || tid < 2) return 0;
     UINT64 flags = arch_irq_save();
-    Task* t = &g_tasks[tid];
-    if (!t->used) {
-        if (out_code) *out_code = 0;
+    Task* t = &g_tasks[(UINT32)tid % SCHED_MAX_TASKS];
+    if (!t->used || t->id != (UINT32)tid || t == g_current || t->detached ||
+        (g_current->as_root_phys && t->parent_id != g_current->id)) {
         arch_irq_restore(flags);
-        return 1;
+        return 0;
     }
 
     t->joiner_count++;
@@ -573,6 +591,7 @@ int task_join_code(int tid, int* out_code) {
         }
         t->joiner_count--;
         if (t->state == TASK_DEAD && t->joiner_count == 0U) {
+            t->detached = 1;
             task_reap_dead_locked();
         }
     }
@@ -690,7 +709,7 @@ typedef struct {
     TaskState   state;
     UINT64      switches;
     UINT64      wake_ms;
-    const char* name;
+    char        name[TASK_NAME_MAX];
 } TaskSnap;
 
 void sched_dump_tasks(void) {
@@ -709,7 +728,7 @@ void sched_dump_tasks(void) {
         snaps[count].state    = t->state;
         snaps[count].switches = t->switches;
         snaps[count].wake_ms  = t->wake_ms;
-        snaps[count].name     = t->name ? t->name : "task";
+        memcpy(snaps[count].name, t->name, sizeof(t->name));
         count++;
     }
     arch_irq_restore(flags);

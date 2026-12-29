@@ -171,7 +171,7 @@ void x86_64_exception_dispatch(InterruptFrame* f) {
     // Hardware faults originating from Ring 3 kill only the offending user task.
     if ((f->cs & 3ULL) == 3ULL) {
         Task* cur = task_current();
-        const char* tname = (cur && cur->name) ? cur->name : "user";
+        const char* tname = cur ? cur->name : "user";
         UINT32 tid = cur ? cur->id : 0U;
         UINT64 cr2 = (f->vector == 14ULL) ? read_cr2() : 0ULL;
         kprintf("[USER FAULT] x86_64 pid=%u name='%s' vec=%llu (%s) "

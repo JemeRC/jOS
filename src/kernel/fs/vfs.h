@@ -34,6 +34,7 @@
 #define VFS_ERR_NAMETOOLONG -10
 #define VFS_ERR_NOSYS      -11
 #define VFS_ERR_FBIG       -12
+#define VFS_ERR_MFILE      -14
 
 // Explicit bitmask flags (VFS_O_RDWR == VFS_O_RDONLY | VFS_O_WRONLY).
 #define VFS_O_RDONLY       (1U << 0)
@@ -77,6 +78,7 @@ typedef struct VfsOps  VfsOps;
 
 struct VfsOps {
     long (*read)(VfsNode* node, UINT64 offset, void* buf, UINT64 len);
+    long (*append)(VfsNode* node, const void* buf, UINT64 len, UINT64* end);
     long (*write)(VfsNode* node, UINT64 offset, const void* buf, UINT64 len);
     int  (*truncate)(VfsNode* node, UINT64 new_size);
     int  (*stat)(VfsNode* node, VfsStat* out);

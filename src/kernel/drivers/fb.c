@@ -68,7 +68,11 @@ int fb_init(const FrameBuffer* fb, UINT64 hhdm_offset) {
     }
 
     // Only packed 24-bit (3 bytes/pixel) and 32-bit (4 bytes/pixel) modes are supported.
-    if (fb->Bpp != 24 && fb->Bpp != 32) {
+    int rgb24 = fb->Format == FB_FORMAT_RGB24 || fb->Format == FB_FORMAT_BGR24;
+    int rgb32 = fb->Format == FB_FORMAT_RGBX32 || fb->Format == FB_FORMAT_BGRX32;
+    if (!((rgb24 && fb->Bpp == 24) || (rgb32 && fb->Bpp == 32)) ||
+        (UINT64)fb->Width * (fb->Bpp / 8U) > fb->Pitch ||
+        (UINT64)fb->Pitch * fb->Height > fb->BufferSize) {
         return 0;
     }
 

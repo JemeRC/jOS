@@ -223,9 +223,17 @@ void vmm_arch_init(UINT64 hhdm_offset) {
 //   0x08010000 -> GICv2 CPU Interface (GICC)
 //   0x09000000 -> PL011 UART0
 void vmm_arch_map_platform_mmio(void) {
-    vmm_arch_map_4kb(g_hhdm_offset + 0x08000000ULL, 0x08000000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x08010000ULL, 0x08010000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0x09000000ULL, 0x09000000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
+    static const UINT64 pages[] = {
+        0x08000000ULL,
+        0x08010000ULL,
+        0x09000000ULL
+    };
+    for (UINT32 i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        if (!vmm_arch_map_4kb(g_hhdm_offset + pages[i], pages[i],
+                              VMM_FLAG_WRITE | VMM_FLAG_DEVICE)) {
+            PANIC("VMM: cannot map MMIO page 0x%llx", (unsigned long long)pages[i]);
+        }
+    }
 }
 
 // Maps a single 4 KiB page inside TTBR1's upper 48-bit address half.

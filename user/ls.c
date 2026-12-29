@@ -13,18 +13,17 @@ int main(int argc, char** argv) {
     }
 
     SysDirent ent;
-    while (sys_readdir((int)fd, &ent) > 0L) {
-        u_puts(ent.name);
+    long rc;
+    while ((rc = sys_readdir((int)fd, &ent)) > 0) {
+        if (u_puts(ent.name) < 0) break;
         if (ent.type == SYS_NODE_DIR) {
-            u_puts("/");
-        } else {
-            u_puts("  (");
-            u_put_u64(ent.size);
-            u_puts(" B)");
-        }
-        u_puts("\n");
+            if (u_puts("/\n") < 0) break;
+        } else if (u_puts("  (") < 0 || u_put_u64(ent.size) < 0 ||
+                   u_puts(" B)\n") < 0) break;
     }
-
-    sys_close((int)fd);
+    if (sys_close((int)fd) < 0 || rc != 0) {
+        u_puts(rc > 0 ? "ls: output failed\n" : "ls: cannot read directory\n");
+        return 1;
+    }
     return 0;
 }

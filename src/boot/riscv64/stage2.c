@@ -36,7 +36,7 @@
 #define MMIO_LOW_SIZE           0x80000000ULL                // 2GB MMIO region below RAM_BASE_ADDR
 #define STAGING_LOAD_ADDR       0x82000000ULL                // RAM staging buffer for file reads
 #define DISK_IMAGE_BASE_ADDR    0x84000000ULL                // Base address for memory-mapped disk image
-#define DISK_IMAGE_SIZE         (32ULL * 1024ULL * 1024ULL)  // 32MB disk image size (matches Makefile)
+#define DISK_IMAGE_SIZE         (64ULL * 1024ULL * 1024ULL)  // 64MB disk image size (matches Makefile)
 #define RAMFB_BASE_ADDR         0x8E000000ULL                // RAM allocation for Framebuffer VRAM
 #define RAMFB_WIDTH             1024U                        // Default horizontal display resolution
 #define RAMFB_HEIGHT            768U                         // Default vertical display resolution
@@ -262,9 +262,22 @@ static void FlushInstructionCache(void* address, UINT64 length) {
 // 5. MEMORY MAP BUILDER & DEVICETREE (DTB / FDT) PARSER
 // ==============================================================================
 
+static __attribute__((noreturn)) void MemoryMapFailure(void) {
+    const char* msg = "[FAIL] Stage 2 memory map capacity exhausted\r\n";
+    volatile UINT8* uart = (volatile UINT8*)0x10000000ULL; // NS16550
+    for (; *msg; msg++) {
+        UINT32 budget = 100000U;
+        while (!(uart[5] & 0x20U) && --budget) {}
+        if (!budget) break;
+        uart[0] = (UINT8)*msg;
+    }
+    while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
+}
+
 // Appends a usable RAM region (inward 4KB-aligned so partial pages are never claimed).
 static void AddRawUsableRange(UINT64 start, UINT64 end) {
-    if (end <= start || start > ~0xFFFULL || mem_map_count >= MAX_MEM_REGIONS) return;
+    if (end <= start || start > ~0xFFFULL) return;
+    if (mem_map_count >= MAX_MEM_REGIONS) MemoryMapFailure();
 
     UINT64 aligned_start = (start + 0xFFFULL) & ~0xFFFULL;
     UINT64 aligned_end   = end & ~0xFFFULL;
@@ -279,7 +292,8 @@ static void AddRawUsableRange(UINT64 start, UINT64 end) {
 
 // Records a reserved range extracted from FDT mem_rsvmap or /reserved-memory.
 static void AddReservedRange(UINT64 start, UINT64 size) {
-    if (size == 0 || rsv_count >= MAX_RSV_REGIONS) return;
+    if (size == 0) return;
+    if (rsv_count >= MAX_RSV_REGIONS) MemoryMapFailure();
     UINT64 end = (size > (~0ULL - start)) ? ~0ULL : (start + size);
     rsv_regions[rsv_count].start = start;
     rsv_regions[rsv_count].end   = end;
@@ -287,12 +301,12 @@ static void AddReservedRange(UINT64 start, UINT64 size) {
 }
 
 // Splits any overlapping MEM_USABLE descriptors and tags [start, end) with new_type.
-static void MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
-    if (end <= start) return;
+static int MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
+    if (end <= start) return 1;
 
     UINT64 aligned_start = start & ~0xFFFULL;
     UINT64 aligned_end   = (end > ~0xFFFULL) ? ~0xFFFULL : ((end + 0xFFFULL) & ~0xFFFULL);
-    if (aligned_end <= aligned_start) return;
+    if (aligned_end <= aligned_start) return 1;
 
     UINT64 orig_count = mem_map_count;
     for (UINT64 i = 0; i < orig_count; i++) {
@@ -308,7 +322,7 @@ static void MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
         if (ov_start == r_start && ov_end == r_end) {
             mem_map[i].Type = new_type;
         } else if (ov_start == r_start) {
-            if (mem_map_count >= MAX_MEM_REGIONS) continue;
+            if (mem_map_count >= MAX_MEM_REGIONS) return 0;
             mem_map[i].PhysicalStart = ov_end;
             mem_map[i].NumberOfPages = (r_end - ov_end) / 0x1000ULL;
             mem_map[mem_map_count].PhysicalStart = ov_start;
@@ -317,7 +331,7 @@ static void MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
             mem_map[mem_map_count].Reserved      = 0;
             mem_map_count++;
         } else if (ov_end == r_end) {
-            if (mem_map_count >= MAX_MEM_REGIONS) continue;
+            if (mem_map_count >= MAX_MEM_REGIONS) return 0;
             mem_map[i].NumberOfPages = (ov_start - r_start) / 0x1000ULL;
             mem_map[mem_map_count].PhysicalStart = ov_start;
             mem_map[mem_map_count].NumberOfPages = (ov_end - ov_start) / 0x1000ULL;
@@ -325,7 +339,7 @@ static void MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
             mem_map[mem_map_count].Reserved      = 0;
             mem_map_count++;
         } else {
-            if (mem_map_count + 1 >= MAX_MEM_REGIONS) continue;
+            if (mem_map_count + 1 >= MAX_MEM_REGIONS) return 0;
             mem_map[i].NumberOfPages = (ov_start - r_start) / 0x1000ULL;
 
             mem_map[mem_map_count].PhysicalStart = ov_start;
@@ -341,17 +355,24 @@ static void MarkRegion(UINT64 start, UINT64 end, UINT32 new_type) {
             mem_map_count++;
         }
     }
+    return 1;
+}
+
+// A failed split may leave a partially updated map. Never publish or reuse it.
+static void ReserveRegion(UINT64 start, UINT64 end, UINT32 type) {
+    if (!MarkRegion(start, end, type)) MemoryMapFailure();
 }
 
 // Finds the first 4KB-aligned usable RAM region of size bytes and marks it MEM_BOOTLOADER.
 static UINT64 AllocUsableBlock(UINT64 size) {
+    if (!size || size > ~0xFFFULL) MemoryMapFailure();
     UINT64 aligned_size = (size + 0xFFFULL) & ~0xFFFULL;
     for (UINT64 i = 0; i < mem_map_count; i++) {
         if (mem_map[i].Type != MEM_USABLE) continue;
         UINT64 avail = mem_map[i].NumberOfPages * 0x1000ULL;
         if (avail >= aligned_size) {
             UINT64 base = mem_map[i].PhysicalStart;
-            MarkRegion(base, base + aligned_size, MEM_BOOTLOADER);
+            ReserveRegion(base, base + aligned_size, MEM_BOOTLOADER);
             return base;
         }
     }
@@ -1034,18 +1055,18 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
 
     // Reserve bootloader, kernel, disk image, RAMFB, DTB, and FDT reserved ranges
     UINT64 bootloader_end = ((UINT64)(unsigned long long)_end + 0xFFFULL) & ~0xFFFULL;
-    MarkRegion(RAM_BASE_ADDR, bootloader_end, MEM_BOOTLOADER);
-    MarkRegion(kernel_start, kernel_end, MEM_KERNEL);
-    MarkRegion(DISK_IMAGE_BASE_ADDR, DISK_IMAGE_BASE_ADDR + DISK_IMAGE_SIZE, MEM_RESERVED);
+    ReserveRegion(RAM_BASE_ADDR, bootloader_end, MEM_BOOTLOADER);
+    ReserveRegion(kernel_start, kernel_end, MEM_KERNEL);
+    ReserveRegion(DISK_IMAGE_BASE_ADDR, DISK_IMAGE_BASE_ADDR + DISK_IMAGE_SIZE, MEM_RESERVED);
 
     if (ramfb_ready) {
-        MarkRegion(RAMFB_BASE_ADDR, RAMFB_BASE_ADDR + RAMFB_SIZE, MEM_RESERVED);
+        ReserveRegion(RAMFB_BASE_ADDR, RAMFB_BASE_ADDR + RAMFB_SIZE, MEM_RESERVED);
     }
     if (dtb_valid && dtb_size > 0) {
-        MarkRegion(dtb_addr, dtb_addr + dtb_size, MEM_RESERVED);
+        ReserveRegion(dtb_addr, dtb_addr + dtb_size, MEM_RESERVED);
     }
     for (UINT64 i = 0; i < rsv_count; i++) {
-        MarkRegion(rsv_regions[i].start, rsv_regions[i].end, MEM_RESERVED);
+        ReserveRegion(rsv_regions[i].start, rsv_regions[i].end, MEM_RESERVED);
     }
 
     // Carve page table pool + higher-half kernel stack from free usable RAM

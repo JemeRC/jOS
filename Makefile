@@ -14,7 +14,6 @@ INCLUDE_DIR      = $(SOURCE_DIR)/include
 # ==============================================================================
 # GLOBAL FILE NAMES (FAT32 8.3 Format - STRICTLY 11 CHARACTERS)
 # ==============================================================================
-STAGE2_BIN_NAME = 'STAGE2  BIN'
 KRNL64_ELF_NAME = 'KRNL64  ELF'
 
 # ==============================================================================
@@ -40,7 +39,6 @@ LINKER_FLAGS_EFI_AA64   = -subsystem:efi_application -entry:efi_main -nodefaultl
 # --- BIOS Bootloader Toolchain (x86_64 / AMD64) ---
 ASSEMBLER_BIOS         = nasm
 ASSEMBLER_FLAGS_BIOS   = -f bin \
-                         -D STAGE2_FILE_MACRO="$(STAGE2_BIN_NAME)" \
                          -D KRNL64_FILE_MACRO="$(KRNL64_ELF_NAME)"
 
 # --- Bare-Metal ARM64 Bootloader Toolchain ---
@@ -92,10 +90,10 @@ LINKER_FLAGS_KERNEL_RISCV64   = -m elf64lriscv -T $(SOURCE_DIR)/kernel/linker_ri
 # DYNAMIC FIRMWARE DETECTION (QEMU UEFI)
 # ==============================================================================
 # Locates the x86_64 OVMF firmware required for emulation.
-OPEN_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/edk2 /usr/share/ovmf /usr/local/share -iname "OVMF.4m.fd" -o -iname "OVMF.fd" -o -iname "OVMF_CODE.fd" 2>/dev/null | head -n 1)
+OPEN_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/OVMF /usr/share/edk2 /usr/share/ovmf /usr/local/share -iname "OVMF.4m.fd" -o -iname "OVMF.fd" -o -iname "OVMF_CODE.fd" -o -iname "OVMF_CODE_4M.fd" 2>/dev/null | head -n 1)
 
 # Locates the AArch64 (ARM) firmware (AAVMF) required for emulation.
-ARM_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/AAVMF /usr/share/edk2 -iname "AAVMF_CODE.fd" -o -iname "QEMU_EFI.fd" 2>/dev/null | head -n 1)
+ARM_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/qemu-efi-aarch64 /usr/share/AAVMF /usr/share/edk2 -iname "AAVMF_CODE.fd" -o -iname "QEMU_EFI.fd" 2>/dev/null | head -n 1)
 
 # ==============================================================================
 # MAIN USER COMMANDS (PHONY TARGETS)
@@ -121,6 +119,7 @@ help:
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
+	@echo "  make check-shell  - Check the user shell and jShell via QEMU serial (Python 3)"
 	@echo "  make run-arm64    - Run Bare-Metal ARM64 in QEMU"
 	@echo "  make run-riscv64  - Run Bare-Metal RISC-V 64 in QEMU"
 	@echo ""
@@ -135,6 +134,10 @@ help:
 	@echo "  make clean        - Remove the build directory ($(BUILD_DIR))"
 	@echo "  make help         - Display this help menu"
 	@echo "======================================================================"
+
+.PHONY: check-shell
+check-shell: bios-64
+	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
 all: efi efi-aa64 bios-64 arm64 riscv64
 run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
@@ -205,50 +208,62 @@ KERNEL_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_x86_
 KERNEL_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_aa64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_aa64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_AA64)))
 KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_riscv64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_riscv64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_RISCV64)))
 
+# Keep the incbin inputs in the same graph as the kernel, including under -j.
+USER_SRC := user
+OUT_DIR := $(BUILD_DIR)/user
+include user/Makefile
+$(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64)
+$(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64)
+$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64)
+
+-include $(KERNEL_OBJS_X86_64:.o=.d) $(KERNEL_OBJS_AA64:.o=.d) $(KERNEL_OBJS_RISCV64:.o=.d)
+-include $(wildcard $(BUILD_DIR)/*.d)
+
 # --- x86_64 ---
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -c $< -o $@
+	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_X86_64) $(ASM_FLAGS_KERNEL_X86_64) -c $< -o $@
+	@$(COMPILER_KERNEL_X86_64) $(ASM_FLAGS_KERNEL_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
-$(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64)
-	@$(LINKER_KERNEL_X86_64) $(LINKER_FLAGS_KERNEL_X86_64) -o $@ $^
+$(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64) $(SOURCE_DIR)/kernel/linker_64.ld
+	@$(LINKER_KERNEL_X86_64) $(LINKER_FLAGS_KERNEL_X86_64) -o $@ $(filter %.o,$^)
 
 # --- AArch64 ---
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -c $< -o $@
+	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_AA64) $(ASM_FLAGS_KERNEL_AA64) -c $< -o $@
+	@$(COMPILER_KERNEL_AA64) $(ASM_FLAGS_KERNEL_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
-$(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64)
-	@$(LINKER_KERNEL_AA64) $(LINKER_FLAGS_KERNEL_AA64) -o $@ $^
+$(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64) $(SOURCE_DIR)/kernel/linker_aa64.ld
+	@$(LINKER_KERNEL_AA64) $(LINKER_FLAGS_KERNEL_AA64) -o $@ $(filter %.o,$^)
 
 # --- RISC-V 64 ---
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -c $< -o $@
+	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_RISCV64) $(ASM_FLAGS_KERNEL_RISCV64) -c $< -o $@
+	@$(COMPILER_KERNEL_RISCV64) $(ASM_FLAGS_KERNEL_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
-$(BUILD_DIR)/KRNL64_RISCV64.ELF: $(KERNEL_OBJS_RISCV64)
-	@$(LINKER_KERNEL_RISCV64) $(LINKER_FLAGS_KERNEL_RISCV64) -o $@ $^
+$(BUILD_DIR)/KRNL64_RISCV64.ELF: $(KERNEL_OBJS_RISCV64) $(SOURCE_DIR)/kernel/linker_riscv64.ld
+	@$(LINKER_KERNEL_RISCV64) $(LINKER_FLAGS_KERNEL_RISCV64) -o $@ $(filter %.o,$^)
 
 # ==============================================================================
 # UEFI BUILD & RUN RULES (x86_64)
 # ==============================================================================
-efi: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_efi.img
+efi: $(BUILD_DIR)/disk_efi.img
 	@echo "> jOS UEFI (x86_64) Build Complete!"
 
 $(BUILD_DIR)/efi_main_x64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
-	@$(COMPILER_EFI) $(COMPILER_FLAGS_EFI) -c $< -o $@
+	@mkdir -p $(dir $@)
+	@$(COMPILER_EFI) $(COMPILER_FLAGS_EFI) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/BOOTX64.EFI: $(BUILD_DIR)/efi_main_x64.obj
 	@$(LINKER_EFI) $(LINKER_FLAGS_EFI) -out:$@ $^
@@ -261,12 +276,16 @@ $(BUILD_DIR)/disk_efi.img: $(BUILD_DIR)/BOOTX64.EFI $(BUILD_DIR)/KRNL64.ELF
 	@mcopy -i $@ $(BUILD_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
-run-efi: efi
-	@qemu-system-x86_64 -bios $(OPEN_VIRTUAL_MACHINE_FIRMWARE) -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img -serial stdio
+.PHONY: check-efi
+check-efi:
+	@test -f "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
-debug-efi: efi
+run-efi: check-efi efi
+	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img -serial stdio
+
+debug-efi: check-efi efi
 	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-x86_64 -bios $(OPEN_VIRTUAL_MACHINE_FIRMWARE) -net none \
+	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none \
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi.img \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi.log \
@@ -275,11 +294,12 @@ debug-efi: efi
 # ==============================================================================
 # UEFI BUILD & RUN RULES (AArch64)
 # ==============================================================================
-efi-aa64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_efi_aa64.img
+efi-aa64: $(BUILD_DIR)/disk_efi_aa64.img
 	@echo "> jOS UEFI (AArch64) Build Complete!"
 
 $(BUILD_DIR)/efi_main_aa64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
-	@$(COMPILER_EFI_AA64) $(COMPILER_FLAGS_EFI_AA64) -c $< -o $@
+	@mkdir -p $(dir $@)
+	@$(COMPILER_EFI_AA64) $(COMPILER_FLAGS_EFI_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/BOOTAA64.EFI: $(BUILD_DIR)/efi_main_aa64.obj
 	@$(LINKER_EFI_AA64) $(LINKER_FLAGS_EFI_AA64) -out:$@ $^
@@ -292,13 +312,17 @@ $(BUILD_DIR)/disk_efi_aa64.img: $(BUILD_DIR)/BOOTAA64.EFI $(BUILD_DIR)/KRNL64_AA
 	@mcopy -i $@ $(BUILD_DIR)/BOOTAA64.EFI ::/EFI/BOOT/BOOTAA64.EFI
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_AA64.ELF ::/KRNL64.ELF
 
-run-efi-aa64: efi-aa64
-	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 -bios $(ARM_VIRTUAL_MACHINE_FIRMWARE) -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio -serial stdio
+.PHONY: check-efi-aa64
+check-efi-aa64:
+	@test -f "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
-debug-efi-aa64: efi-aa64
+run-efi-aa64: check-efi-aa64 efi-aa64
+	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio -serial stdio
+
+debug-efi-aa64: check-efi-aa64 efi-aa64
 	@mkdir -p $(DEBUG_DIR)
 	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 \
-		-bios $(ARM_VIRTUAL_MACHINE_FIRMWARE) -device ramfb -display gtk -net none \
+		-bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none \
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi_aa64.log \
@@ -307,24 +331,26 @@ debug-efi-aa64: efi-aa64
 # ==============================================================================
 # BARE-METAL ARM64 BUILD & RUN RULES
 # ==============================================================================
-arm64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_arm64.img
+arm64: $(BUILD_DIR)/disk_arm64.img
 	@echo "> jOS Bare-Metal ARM64 Build Complete!"
 
 $(BUILD_DIR)/stage1_aa64.o: $(SOURCE_DIR)/boot/arm64/stage1.s
+	@mkdir -p $(dir $@)
 	@$(ASSEMBLER_ARM64) $(ASM_FLAGS_ARM64) -c $< -o $@
 
 $(BUILD_DIR)/stage2_aa64.o: $(SOURCE_DIR)/boot/arm64/stage2.c
-	@$(COMPILER_ARM64) $(COMPILER_FLAGS_ARM64) -c $< -o $@
+	@mkdir -p $(dir $@)
+	@$(COMPILER_ARM64) $(COMPILER_FLAGS_ARM64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
-$(BUILD_DIR)/stage2_aa64.elf: $(BUILD_DIR)/stage1_aa64.o $(BUILD_DIR)/stage2_aa64.o
-	@$(LINKER_ARM64) $(LINKER_FLAGS_ARM64) $^ -o $@
+$(BUILD_DIR)/stage2_aa64.elf: $(BUILD_DIR)/stage1_aa64.o $(BUILD_DIR)/stage2_aa64.o $(SOURCE_DIR)/boot/arm64/linker.ld
+	@$(LINKER_ARM64) $(LINKER_FLAGS_ARM64) $(filter %.o,$^) -o $@
 
 $(BUILD_DIR)/stage2_aa64.bin: $(BUILD_DIR)/stage2_aa64.elf
 	@$(OBJCOPY_ARM64) -O binary $< $@
 
 $(BUILD_DIR)/disk_arm64.img: $(BUILD_DIR)/stage2_aa64.bin $(BUILD_DIR)/KRNL64_AA64.ELF
-	@dd if=/dev/zero of=$@ bs=1M count=32 status=none
-	@mkfs.fat -F 32 -s 8 $@ > /dev/null 2>&1
+	@dd if=/dev/zero of=$@ bs=1M count=64 status=none
+	@mkfs.fat -F 32 -s 1 $@ > /dev/null 2>&1
 	@mcopy -i $@ $(BUILD_DIR)/stage2_aa64.bin ::/STAGE2.BIN
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_AA64.ELF ::/KRNL64.ELF
 
@@ -348,24 +374,26 @@ debug-arm64: arm64
 # ==============================================================================
 # BARE-METAL RISC-V 64 BUILD & RUN RULES
 # ==============================================================================
-riscv64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_riscv64.img
+riscv64: $(BUILD_DIR)/disk_riscv64.img
 	@echo "> jOS Bare-Metal RISC-V 64 Build Complete!"
 
 $(BUILD_DIR)/stage1_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage1.s
+	@mkdir -p $(dir $@)
 	@$(ASSEMBLER_RISCV64) $(ASM_FLAGS_RISCV64) -c $< -o $@
 
 $(BUILD_DIR)/stage2_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage2.c
-	@$(COMPILER_RISCV64) $(COMPILER_FLAGS_RISCV64) -c $< -o $@
+	@mkdir -p $(dir $@)
+	@$(COMPILER_RISCV64) $(COMPILER_FLAGS_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
-$(BUILD_DIR)/stage2_riscv64.elf: $(BUILD_DIR)/stage1_riscv64.o $(BUILD_DIR)/stage2_riscv64.o
-	@$(LINKER_RISCV64) $(LINKER_FLAGS_RISCV64) $^ -o $@
+$(BUILD_DIR)/stage2_riscv64.elf: $(BUILD_DIR)/stage1_riscv64.o $(BUILD_DIR)/stage2_riscv64.o $(SOURCE_DIR)/boot/riscv64/linker.ld
+	@$(LINKER_RISCV64) $(LINKER_FLAGS_RISCV64) $(filter %.o,$^) -o $@
 
 $(BUILD_DIR)/stage2_riscv64.bin: $(BUILD_DIR)/stage2_riscv64.elf
 	@$(OBJCOPY_RISCV64) -O binary $< $@
 
 $(BUILD_DIR)/disk_riscv64.img: $(BUILD_DIR)/stage2_riscv64.bin $(BUILD_DIR)/KRNL64_RISCV64.ELF
-	@dd if=/dev/zero of=$@ bs=1M count=32 status=none
-	@mkfs.fat -F 32 -s 8 $@ > /dev/null 2>&1
+	@dd if=/dev/zero of=$@ bs=1M count=64 status=none
+	@mkfs.fat -F 32 -s 1 $@ > /dev/null 2>&1
 	@mcopy -i $@ $(BUILD_DIR)/stage2_riscv64.bin ::/STAGE2.BIN
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_RISCV64.ELF ::/KRNL64.ELF
 
@@ -391,29 +419,32 @@ debug-riscv64: riscv64
 # ==============================================================================
 # BIOS 64-BIT BUILD & RUN RULES
 # ==============================================================================
-bios-64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_bios_64.img
+bios-64: $(BUILD_DIR)/disk_bios_64.img
 	@echo "> jOS BIOS x86_64 Build Complete!"
 
 $(BUILD_DIR)/stage1.bin: $(SOURCE_DIR)/boot/bios/stage1.asm
+	@mkdir -p $(dir $@)
 	@$(ASSEMBLER_BIOS) $(ASSEMBLER_FLAGS_BIOS) $< -o $@
 
 $(BUILD_DIR)/stage2_64.bin: $(SOURCE_DIR)/boot/bios/stage2.asm
+	@mkdir -p $(dir $@)
 	@$(ASSEMBLER_BIOS) $(ASSEMBLER_FLAGS_BIOS) $< -o $@
 
 $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bin $(BUILD_DIR)/KRNL64.ELF
-	@dd if=/dev/zero of=$@ bs=1M count=32 status=none
-	@mkfs.fat -F 32 -s 8 $@ > /dev/null 2>&1
+	@test -s $(BUILD_DIR)/stage2_64.bin && test "$$(wc -c < $(BUILD_DIR)/stage2_64.bin)" -le 32768 || { echo "Invalid stage 2 size (1..32768 bytes)" >&2; exit 1; }
+	@dd if=/dev/zero of=$@ bs=1M count=64 status=none
+	@mkfs.fat -F 32 -s 1 -R 96 -b 6 $@ > /dev/null 2>&1
 	@dd if=$(BUILD_DIR)/stage1.bin of=$@ bs=1 count=3 conv=notrunc status=none
 	@dd if=$(BUILD_DIR)/stage1.bin of=$@ bs=1 seek=90 skip=90 count=422 conv=notrunc status=none
-	@mcopy -i $@ $(BUILD_DIR)/stage2_64.bin ::/STAGE2.BIN
+	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
 run-bios-64: bios-64
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk -serial stdio
+	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 -serial stdio
 
 debug-bios-64: bios-64
 	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk \
+	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 \
 	-no-reboot -no-shutdown \
 	-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_64.log \
 	-serial stdio
@@ -421,12 +452,6 @@ debug-bios-64: bios-64
 # ==============================================================================
 # UTILITY DIRECTIVES
 # ==============================================================================
-BUILD_DIR_Setup:
-	@mkdir -p $(BUILD_DIR)
-
-BUILD_USER_Setup:
-	@make -C user
-
 clean:
 	@rm -rf $(BUILD_DIR)
 	@echo "> Removed Build Directory"

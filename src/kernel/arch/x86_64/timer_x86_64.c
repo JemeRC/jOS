@@ -79,7 +79,7 @@ int time_arch_init(UINT64 hhdm_offset, UINT32 tick_hz) {
         PANIC("TIMER (x86_64): invalid tick_hz=%u", tick_hz);
     }
 
-    UINT64 divisor = PIT_BASE_HZ / (UINT64)tick_hz;
+    UINT64 divisor = (PIT_BASE_HZ + tick_hz - 1ULL) / (UINT64)tick_hz;
     if (divisor == 0ULL) divisor = 1ULL;
     if (divisor > 65535ULL) divisor = 65535ULL;
 

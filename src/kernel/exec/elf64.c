@@ -235,6 +235,7 @@ const char* elf64_strerror(int err) {
         case ELF_ERR_RANGE:    return "out-of-range offset or VA";
         case ELF_ERR_PERM:     return "forbidden W+X permissions";
         case ELF_ERR_NOMEM:    return "out of memory";
+        case ELF_ERR_NOENT:    return "file not found";
         case ELF_ERR_IO:       return "VFS I/O error";
         case ELF_ERR_TOOLARGE: return "file exceeds size limit";
         case ELF_ERR_SPAWN:    return "task_create_user failed";
@@ -401,6 +402,8 @@ int elf64_load_vfs(const char* path, Elf64LoadResult* out) {
 
     VfsFile* f = 0;
     int rc = vfs_open(path, VFS_O_RDONLY, &f);
+    if (rc == VFS_ERR_NOENT) return ELF_ERR_NOENT;
+    if (rc == VFS_ERR_NOMEM) return ELF_ERR_NOMEM;
     if (rc != VFS_OK) return ELF_ERR_IO;
 
     VfsStat st;

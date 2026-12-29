@@ -116,11 +116,21 @@ static inline UINT64 u_strlen(const char* s) {
     return n;
 }
 
-static inline void u_puts(const char* s) {
-    sys_write(SYS_FD_STDOUT, s, u_strlen(s));
+static inline int u_write_all(int fd, const char* data, UINT64 len) {
+    while (len) {
+        long n = sys_write(fd, data, len);
+        if (n <= 0) return -1;
+        data += n;
+        len -= (UINT64)n;
+    }
+    return 0;
 }
 
-static inline void u_put_u64(UINT64 v) {
+static inline int u_puts(const char* s) {
+    return u_write_all(SYS_FD_STDOUT, s, u_strlen(s));
+}
+
+static inline int u_put_u64(UINT64 v) {
     char buf[24];
     UINT32 i = 0U;
     if (v == 0ULL) {
@@ -136,7 +146,7 @@ static inline void u_put_u64(UINT64 v) {
             buf[i++] = tmp[--t];
         }
     }
-    sys_write(SYS_FD_STDOUT, buf, (UINT64)i);
+    return u_write_all(SYS_FD_STDOUT, buf, (UINT64)i);
 }
 
 static inline long sys_spawn(const char* path, const char* const* argv) {

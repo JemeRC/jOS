@@ -173,9 +173,17 @@ void vmm_arch_init(UINT64 hhdm_offset) {
 //   0xFED00000 -> HPET (High Precision Event Timer)
 //   0xFEE00000 -> Local APIC (LAPIC)
 void vmm_arch_map_platform_mmio(void) {
-    vmm_arch_map_4kb(g_hhdm_offset + 0xFEC00000ULL, 0xFEC00000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0xFED00000ULL, 0xFED00000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
-    vmm_arch_map_4kb(g_hhdm_offset + 0xFEE00000ULL, 0xFEE00000ULL, VMM_FLAG_WRITE | VMM_FLAG_DEVICE);
+    static const UINT64 pages[] = {
+        0xFEC00000ULL,
+        0xFED00000ULL,
+        0xFEE00000ULL
+    };
+    for (UINT32 i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        if (!vmm_arch_map_4kb(g_hhdm_offset + pages[i], pages[i],
+                              VMM_FLAG_WRITE | VMM_FLAG_DEVICE)) {
+            PANIC("VMM: cannot map MMIO page 0x%llx", (unsigned long long)pages[i]);
+        }
+    }
 }
 
 // Maps one 4 KiB page at 'virt' -> 'phys' in PT, splitting a covering 2 MiB

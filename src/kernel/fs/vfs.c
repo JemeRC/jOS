@@ -386,16 +386,8 @@ void vfs_dump_mounts(void) {
 // 4. FILE & DIRECTORY OPERATIONS
 // ==============================================================================
 
-int vfs_open(const char* path, UINT32 flags, VfsFile** out_file) {
-    if (!g_vfs_ready || !out_file) return VFS_ERR_INVAL;
-    if ((flags & VFS_O_RDWR) == 0U) return VFS_ERR_INVAL;
-
-    *out_file = 0;
-
-    char norm[VFS_PATH_MAX];
-    int rc = vfs_normalize_path_from(0, path, norm, sizeof(norm));
-    if (rc != VFS_OK) return rc;
-
+static int vfs_open_node(const char* norm, UINT32 flags, VfsNode** out) {
+    int rc;
     VfsNode* node = 0;
     mutex_lock(&g_vfs_lock);
 
@@ -464,10 +456,29 @@ int vfs_open(const char* path, UINT32 flags, VfsFile** out_file) {
 
     mutex_unlock(&g_vfs_lock);
 
+    *out = node;
+    return VFS_OK;
+}
+
+int vfs_open(const char* path, UINT32 flags, VfsFile** out_file) {
+    if (!g_vfs_ready || !out_file) return VFS_ERR_INVAL;
+    if ((flags & VFS_O_RDWR) == 0U) return VFS_ERR_INVAL;
+
+    *out_file = 0;
+    if ((flags & VFS_O_TRUNC) && !(flags & VFS_O_WRONLY)) return VFS_ERR_ACCESS;
+
+    char norm[VFS_PATH_MAX];
+    int rc = vfs_normalize_path_from(0, path, norm, sizeof(norm));
+    if (rc != VFS_OK) return rc;
+
     VfsFile* f = (VfsFile*)kmalloc(sizeof(VfsFile));
-    if (!f) {
-        vfs_node_unref(node);
-        return VFS_ERR_NOMEM;
+    if (!f) return VFS_ERR_NOMEM;
+
+    VfsNode* node = 0;
+    rc = vfs_open_node(norm, flags, &node);
+    if (rc != VFS_OK) {
+        kfree(f);
+        return rc;
     }
 
     mutex_init(&f->lock);
@@ -524,15 +535,15 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
     }
 
     mutex_lock(&file->lock);
-    if ((file->flags & VFS_O_APPEND) != 0U) {
-        VfsStat st;
-        if (node_fill_stat(file->node, &st) == VFS_OK) {
-            file->offset = st.size;
-        }
-    }
-    long n = file->node->ops->write(file->node, file->offset, buf, len);
-    if (n > 0L) {
-        file->offset += (UINT64)n;
+    long n;
+    if (file->flags & VFS_O_APPEND) {
+        // EOF selection and writing must share the filesystem's inode lock.
+        n = file->node->ops->append
+            ? file->node->ops->append(file->node, buf, len, &file->offset)
+            : VFS_ERR_NOSYS;
+    } else {
+        n = file->node->ops->write(file->node, file->offset, buf, len);
+        if (n > 0L) file->offset += (UINT64)n;
     }
     mutex_unlock(&file->lock);
     return n;

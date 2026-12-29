@@ -20,9 +20,18 @@ int main(int argc, char** argv) {
 
         long n;
         while ((n = sys_read((int)fd, g_buf, sizeof(g_buf))) > 0L) {
-            sys_write(SYS_FD_STDOUT, g_buf, (UINT64)n);
+            if (u_write_all(SYS_FD_STDOUT, g_buf, (UINT64)n) < 0) {
+                sys_close((int)fd);
+                u_puts("cat: write failed\n");
+                return 1;
+            }
         }
-        sys_close((int)fd);
+        if (sys_close((int)fd) < 0 || n < 0) {
+            u_puts("cat: error reading ");
+            u_puts(argv[i]);
+            u_puts("\n");
+            return 1;
+        }
     }
     return 0;
 }
