@@ -19,6 +19,24 @@
 #define TASK_NAME_MAX            64U
 #define TASK_MAX_FDS             16U
 
+#if defined(__x86_64__)
+#define ARCH_FPU_STATE_SIZE 512U   // FXSAVE64 / FXRSTOR64 area
+#elif defined(__aarch64__)
+#define ARCH_FPU_STATE_SIZE 528U   // q0-q31 (512 B) + FPCR (8 B) + FPSR (8 B)
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#define ARCH_FPU_STATE_SIZE 272U   // f0-f31 (256 B) + fcsr (8 B) + pad (8 B)
+#else
+#error "Unsupported architecture for FPU/SIMD context state"
+#endif
+
+typedef struct __attribute__((aligned(16))) {
+    UINT8 bytes[ARCH_FPU_STATE_SIZE];
+} ArchFpuState;
+
+typedef char task_chk_fpu_align[(_Alignof(ArchFpuState) >= 16U) ? 1 : -1];
+typedef char task_chk_fpu_size[((sizeof(ArchFpuState) == ARCH_FPU_STATE_SIZE) &&
+                                ((ARCH_FPU_STATE_SIZE % 16U) == 0U)) ? 1 : -1];
+
 typedef enum {
     TASK_UNUSED = 0,
     TASK_READY,
@@ -59,6 +77,7 @@ struct Task {
     UINT8*          stack_base;         // Heap-allocated base (NULL for boot task)
     UINT64          stack_size;
     UINT64          kstack_top;         // Top of kernel stack (for Ring3/EL0/U-mode traps)
+    ArchFpuState    fpu;                // Eagerly saved/restored FPU/SIMD state
 
     UINT64          as_root_phys;       // Isolated user page-table root (0 = kernel)
     UINT64          user_brk;           // First byte past the process heap
@@ -148,6 +167,8 @@ UINT32 wq_wake_all(WaitQueue* wq);
 
 // ---- Architecture hooks (implemented in arch/*/switch.S) ----
 void   arch_context_switch(UINT64* old_sp, UINT64 new_sp);
+void   arch_fpu_save(ArchFpuState* state);
+void   arch_fpu_restore(const ArchFpuState* state);
 UINT64 arch_task_stack_init(UINT64 stack_top, void (*trampoline)(void));
 
 #endif

@@ -30,6 +30,7 @@
 #define ELF_USER_STACK_PAGES  8ULL                  // 32 KiB default user stack
 #define ELF_USER_STACK_TOP    0x0000000001000000ULL // 16 MiB (4 KiB guard below stack)
 #define ELF_MAX_FILE_SIZE     (8ULL * 1024ULL * 1024ULL)
+#define ELF_MAX_IMAGE_PAGES   4096ULL               // 16 MiB max PT_LOAD + BSS
 #define ELF_MAX_PHDRS         64U
 
 typedef struct {

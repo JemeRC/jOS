@@ -94,6 +94,18 @@ static Task* pick_next_locked(void) {
     return g_idle_task;
 }
 
+static void task_fpu_init_state(ArchFpuState* st) {
+    memset(st, 0, sizeof(*st));
+#if defined(__x86_64__)
+    // x87 FCW = 0x037F (exceptions masked, 64-bit precision)
+    // SSE MXCSR = 0x1F80 (all SIMD FP exceptions masked, round-to-nearest)
+    UINT16 fcw   = 0x037FU;
+    UINT32 mxcsr = 0x1F80U;
+    memcpy(st->bytes + 0,  &fcw,   sizeof(fcw));
+    memcpy(st->bytes + 24, &mxcsr, sizeof(mxcsr));
+#endif
+}
+
 // Caller MUST hold interrupts disabled (arch_irq_save() or IRQ entry path).
 static void sched_schedule_locked(void) {
     Task* prev = g_current;
@@ -119,6 +131,9 @@ static void sched_schedule_locked(void) {
     g_current = next;
     next->switches++;
     g_total_switches++;
+
+    arch_fpu_save(&prev->fpu);
+    arch_fpu_restore(&next->fpu);
 
     vmm_arch_activate_user(next->as_root_phys);
     arch_set_kernel_stack(next->kstack_top);
@@ -166,6 +181,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     Task* t = &g_tasks[slot];
     UINT32 id = t->id;
     memset(t, 0, sizeof(Task));
+    task_fpu_init_state(&t->fpu);
     t->id           = id;
     t->parent_id    = g_current->id;
     memcpy(t->cwd, g_current->cwd, sizeof(t->cwd));
@@ -457,6 +473,7 @@ void sched_init(void) {
     boot->kstack_top   = vmm_get_kernel_stack_top();
     boot->quantum_left = g_quantum_ticks;
     boot->switches     = 1ULL;
+    task_fpu_init_state(&boot->fpu);
     g_current          = boot;
 
     // Slot 1 is the dedicated idle thread (never picked if another task is READY).

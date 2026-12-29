@@ -16,10 +16,21 @@
 // 0. INITIALIZATION AND INTERRUPT MASKING
 // ==============================================================================
 
+extern void arch_fpu_reset(void);
+
+static void fpu_init_cpu(void) {
+    UINT64 cpacr;
+    __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
+    cpacr |= (3ULL << 20);                 // FPEN = 0b11 (allow EL1 + EL0)
+    __asm__ volatile("msr cpacr_el1, %0\n\tisb" : : "r"(cpacr) : "memory");
+    arch_fpu_reset();
+}
+
 // Silences all asynchronous exceptions/interrupts first, then installs the
 // EL1 vector table so any subsequent fault lands cleanly in our panic handler.
 void arch_cpu_init(void) {
     arch_disable_interrupts();
+    fpu_init_cpu();
     aa64_exceptions_init();
 }
 

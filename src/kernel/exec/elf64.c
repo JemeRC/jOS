@@ -222,7 +222,7 @@ const char* elf64_strerror(int err) {
         case ELF_ERR_NOMEM:    return "out of memory";
         case ELF_ERR_NOENT:    return "file not found";
         case ELF_ERR_IO:       return "VFS I/O error";
-        case ELF_ERR_TOOLARGE: return "file exceeds size limit";
+        case ELF_ERR_TOOLARGE: return "image exceeds size limit";
         case ELF_ERR_SPAWN:    return "task_create_user failed";
         default:               return "unknown error";
     }
@@ -246,6 +246,68 @@ int elf64_load_memory(const void* image, UINT64 image_size, Elf64LoadResult* out
     UINT64 stack_base       = ELF_USER_STACK_TOP - (ELF_USER_STACK_PAGES * PAGE_SIZE);
     UINT64 stack_guard_base = stack_base - PAGE_SIZE;
 
+    // Pass 0: validate all PT_LOAD headers and cap total pages BEFORE allocating
+    // page tables or physical frames.
+    UINT64 total_pages = 0ULL;
+    int    entry_ok    = 0;
+
+    for (UINT16 i = 0U; i < eh.e_phnum; i++) {
+        Elf64_Phdr ph;
+        UINT64 ph_off = eh.e_phoff + ((UINT64)i * sizeof(Elf64_Phdr));
+        memcpy(&ph, bytes + ph_off, sizeof(ph));
+
+        if (ph.p_type == PT_INTERP) {
+            return ELF_ERR_FORMAT;  // No dynamic interpreter yet.
+        }
+        if (ph.p_type != PT_LOAD) continue;
+        if (ph.p_memsz == 0ULL) {
+            if (ph.p_filesz != 0ULL) return ELF_ERR_RANGE;
+            continue;
+        }
+        if (ph.p_filesz > ph.p_memsz) {
+            return ELF_ERR_RANGE;
+        }
+        if (ph.p_offset > image_size || ph.p_filesz > (image_size - ph.p_offset)) {
+            return ELF_ERR_RANGE;
+        }
+        if (ph.p_vaddr < ELF_USER_VA_MIN || ph.p_vaddr >= ARCH_USER_LIMIT ||
+            ph.p_memsz > (ARCH_USER_LIMIT - ph.p_vaddr)) {
+            return ELF_ERR_RANGE;
+        }
+        if ((ph.p_flags & PF_W) && (ph.p_flags & PF_X)) {
+            return ELF_ERR_PERM;
+        }
+
+        UINT64 page_start = ph.p_vaddr & ~(PAGE_SIZE - 1ULL);
+        UINT64 page_end   = (ph.p_vaddr + ph.p_memsz + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
+        if (page_end <= page_start) {
+            return ELF_ERR_RANGE;
+        }
+
+        // Reserve the user stack, its guard page and the full heap range.
+        if ((page_start < ELF_USER_STACK_TOP && stack_guard_base < page_end) ||
+            (page_start < SYS_HEAP_LIMIT && SYS_HEAP_BASE < page_end)) {
+            return ELF_ERR_RANGE;
+        }
+
+        UINT64 seg_pages = (page_end - page_start) / PAGE_SIZE;
+        if (seg_pages > ELF_MAX_IMAGE_PAGES ||
+            seg_pages > (ELF_MAX_IMAGE_PAGES - total_pages)) {
+            return ELF_ERR_TOOLARGE;
+        }
+        total_pages += seg_pages;
+
+        if ((ph.p_flags & PF_X) != 0U &&
+            eh.e_entry >= ph.p_vaddr &&
+            (eh.e_entry - ph.p_vaddr) < ph.p_memsz) {
+            entry_ok = 1;
+        }
+    }
+
+    if (!entry_ok || total_pages == 0ULL) {
+        return ELF_ERR_FORMAT;
+    }
+
     ElfPageMap pm;
     memset(&pm, 0, sizeof(pm));
     UINT32 mapped_count = 0U;
@@ -253,67 +315,22 @@ int elf64_load_memory(const void* image, UINT64 image_size, Elf64LoadResult* out
     UINT64 as_root = vmm_arch_user_create();
     if (as_root == 0ULL) return ELF_ERR_NOMEM;
 
-    int entry_ok = 0;
-
-    // Pass 1: validate PT_LOAD headers, allocate zeroed frames, copy file bytes.
+    // Pass 1: allocate zeroed frames and copy segment bytes (headers already validated).
     for (UINT16 i = 0U; i < eh.e_phnum; i++) {
         Elf64_Phdr ph;
         UINT64 ph_off = eh.e_phoff + ((UINT64)i * sizeof(Elf64_Phdr));
         memcpy(&ph, bytes + ph_off, sizeof(ph));
 
-        if (ph.p_type == PT_INTERP) {
-            rc = ELF_ERR_FORMAT;  // No dynamic interpreter yet.
-            goto fail;
-        }
-        if (ph.p_type != PT_LOAD) continue;
-        if (ph.p_memsz == 0ULL) {
-            if (ph.p_filesz != 0ULL) {
-                rc = ELF_ERR_RANGE;
-                goto fail;
-            }
-            continue;
-        }
-        if (ph.p_filesz > ph.p_memsz) {
-            rc = ELF_ERR_RANGE;
-            goto fail;
-        }
-        if (ph.p_offset > image_size || ph.p_filesz > (image_size - ph.p_offset)) {
-            rc = ELF_ERR_RANGE;
-            goto fail;
-        }
-        if (ph.p_vaddr < ELF_USER_VA_MIN || ph.p_vaddr >= ARCH_USER_LIMIT ||
-            ph.p_memsz > (ARCH_USER_LIMIT - ph.p_vaddr)) {
-            rc = ELF_ERR_RANGE;
-            goto fail;
-        }
-
-        // Enforce strict W^X on every loadable segment.
-        if ((ph.p_flags & PF_W) && (ph.p_flags & PF_X)) {
-            rc = ELF_ERR_PERM;
-            goto fail;
-        }
+        if (ph.p_type != PT_LOAD || ph.p_memsz == 0ULL) continue;
 
         UINT64 seg_flags = VMM_FLAG_USER;
         if (ph.p_flags & PF_W) seg_flags |= VMM_FLAG_WRITE;
         if (ph.p_flags & PF_X) seg_flags |= VMM_FLAG_EXEC;
 
-        UINT64 page_start = ph.p_vaddr & ~(PAGE_SIZE - 1ULL);
-        UINT64 page_end   = (ph.p_vaddr + ph.p_memsz + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
-
-        // Reserve the user stack, its guard page and the full heap range.
-        if ((page_start < ELF_USER_STACK_TOP && stack_guard_base < page_end) ||
-            (page_start < SYS_HEAP_LIMIT && SYS_HEAP_BASE < page_end)) {
-            rc = ELF_ERR_RANGE;
-            goto fail;
-        }
-
-        if ((ph.p_flags & PF_X) != 0U &&
-            eh.e_entry >= ph.p_vaddr &&
-            (eh.e_entry - ph.p_vaddr) < ph.p_memsz) {
-            entry_ok = 1;
-        }
-
+        UINT64 page_start   = ph.p_vaddr & ~(PAGE_SIZE - 1ULL);
+        UINT64 page_end     = (ph.p_vaddr + ph.p_memsz + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
         UINT64 seg_file_end = ph.p_vaddr + ph.p_filesz;
+
         for (UINT64 page_va = page_start; page_va < page_end; page_va += PAGE_SIZE) {
             UINT64 phys = 0ULL;
             rc = pagemap_find_or_alloc(&pm, page_va, seg_flags, &phys);

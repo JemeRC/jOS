@@ -16,10 +16,21 @@
 // 0. INITIALIZATION AND INTERRUPT MASKING
 // ==============================================================================
 
+extern void arch_fpu_reset(void);
+
+static void fpu_init_cpu(void) {
+    // sstatus.FS (bits [14:13]) = 0b11 (Dirty / enabled) before touching fcsr.
+    UINT64 fs_dirty = 0x6000ULL;
+    __asm__ volatile("csrs sstatus, %0" : : "r"(fs_dirty) : "memory");
+    arch_fpu_reset();
+}
+
+
 // Silences supervisor interrupts first, then installs the S-mode trap handler
 // in stvec so any subsequent exception or unexpected IRQ dumps state cleanly.
 void arch_cpu_init(void) {
     arch_disable_interrupts();
+    fpu_init_cpu();
     riscv64_trap_init();
 }
 

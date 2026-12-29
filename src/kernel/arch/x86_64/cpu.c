@@ -40,11 +40,28 @@ static void syscall_init_cpu(void) {
     write_msr(0xc0000080U, ((UINT64)hi << 32) | lo | 1U); // EFER.SCE
 }
 
+static void fpu_init_cpu(void) {
+    UINT64 cr0, cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~((1ULL << 2) | (1ULL << 3));   // Clear EM (2) and TS (3)
+    cr0 |=  ((1ULL << 1) | (1ULL << 5));   // Set MP (1) and NE (5)
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9) | (1ULL << 10);     // Set OSFXSR (9) and OSXMMEXCPT (10)
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+
+    UINT32 mxcsr = 0x1F80U;
+    __asm__ volatile("fninit" : : : "memory");
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+}
+
 // Masks hardware interrupts first, then installs our own GDT/TSS before the IDT.
 // Order matters: IDT gates reference GDT_KERNEL_CODE (0x08), and the Double
 // Fault vector (#DF, vector 8) relies on IST1 inside the TSS loaded by gdt_init().
 void arch_cpu_init(void) {
     arch_disable_interrupts();
+    fpu_init_cpu();
     gdt_init();
     idt_init();
     syscall_init_cpu();
