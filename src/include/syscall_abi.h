@@ -42,7 +42,30 @@
 #define SYS_UPTIME_MS        14U
 #define SYS_SPAWN            15U
 #define SYS_WAIT             16U
-#define SYS_COUNT            17U
+// CHDIR(path) returns zero. GETCWD(buf, capacity) returns the length
+// excluding NUL, or NAMETOOLONG without touching a short destination.
+#define SYS_CHDIR            17U
+#define SYS_GETCWD           18U
+#define SYS_RENAME           19U  // Regular files, same filesystem, no overwrite
+#define SYS_ENV_GET          20U  // (slot, SysEnvVar*), empty slot has name[0] == 0
+#define SYS_ENV_SET          21U  // (name, value), NULL value removes the variable
+#define SYS_CLEAR            22U
+#define SYS_PS               23U
+#define SYS_FREE_PAGES       24U
+#define SYS_KILL             25U  // Request interruption of a direct user child
+#define SYS_COUNT            26U
+
+// Optional third arguments to SPAWN and WAIT. Zero preserves Alpha IV behavior.
+#define SYS_SPAWN_BACKGROUND 1U
+#define SYS_WAIT_NOHANG      1U   // WAIT returns zero if the child is still running
+
+#define SYS_ENV_MAX          12U
+#define SYS_ENV_NAME         24U
+#define SYS_ENV_VALUE        128U
+typedef struct SysEnvVar {
+    char name[SYS_ENV_NAME];
+    char value[SYS_ENV_VALUE];
+} SysEnvVar;
 
 // Negative error codes (0..(-12) mirror VFS_ERR_* exactly).
 #define SYS_OK                0

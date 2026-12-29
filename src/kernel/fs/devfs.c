@@ -9,6 +9,7 @@
 
 #include <fs/devfs.h>
 #include <drivers/input.h>
+#include <sched/task.h>
 #include <lib/console.h>
 
 #define DEVFS_INO_ROOT    100000ULL
@@ -68,7 +69,9 @@ static long dev_console_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len
     if (len == 0ULL) return 0L;
 
     UINT8* p = (UINT8*)buf;
+    if (task_current()->background) return 0;
     p[0] = (UINT8)input_getc();
+    if (task_current()->interrupted) return 0;
     UINT64 got = 1ULL;
 
     while (got < len) {

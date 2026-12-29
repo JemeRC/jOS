@@ -24,6 +24,7 @@ int    input_push_char(char c);
 
 // Blocking consumer (task context only): sleeps in TASK_BLOCKED until a byte arrives.
 char   input_getc(void);
+void   input_wake_readers(void);
 
 // Non-blocking consumer: writes the next byte to *out and returns 1, or 0 if empty.
 int    input_try_getc(char* out);

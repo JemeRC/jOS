@@ -100,6 +100,7 @@ static int x64_com1_rx_init(void) {
 // 2. PS/2 KEYBOARD (IRQ1 -> VECTOR 33, SCANCODE SET 1, US QWERTY)
 // ==============================================================================
 
+static int g_ps2_ctrl    = 0;
 static int g_ps2_e0      = 0;
 static int g_ps2_shift_l = 0;
 static int g_ps2_shift_r = 0;
@@ -166,8 +167,26 @@ static void ps2_handle_scancode(UINT8 sc) {
     int released = (sc & 0x80U) != 0U;
     UINT8 code   = sc & 0x7FU;
 
+    if (code == 0x1DU) {
+        int mask = is_e0 ? 2 : 1;
+        if (released) g_ps2_ctrl &= ~mask;
+        else g_ps2_ctrl |= mask;
+        return;
+    }
     if (is_e0) {
         if (!released) {
+            // Match the escape sequences sent by a serial terminal.
+            const char* seq = "";
+            switch (code) {
+                case 0x48: seq = "\033[A"; break;
+                case 0x50: seq = "\033[B"; break;
+                case 0x4D: seq = "\033[C"; break;
+                case 0x4B: seq = "\033[D"; break;
+                case 0x47: seq = "\033[H"; break;
+                case 0x4F: seq = "\033[F"; break;
+                case 0x53: seq = "\033[3~"; break;
+            }
+            while (*seq) input_push_char(*seq++);
             if (code == 0x1CU) input_push_char('\n'); // Keypad Enter
             if (code == 0x35U) input_push_char('/');  // Keypad Slash
         }
@@ -188,6 +207,10 @@ static void ps2_handle_scancode(UINT8 sc) {
 
     int shift  = g_ps2_shift_l || g_ps2_shift_r;
     int letter = (base >= 'a' && base <= 'z');
+    if (g_ps2_ctrl && letter) {
+        input_push_char((char)(base - 'a' + 1));
+        return;
+    }
     int upper  = letter ? (shift ^ g_ps2_caps) : shift;
     char out   = upper ? g_sc1_shift[code] : base;
     if (out != '\0') {

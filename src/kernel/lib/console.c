@@ -196,11 +196,12 @@ static void screen_putc(char c) {
         return;
     }
 
-    // Backspace: step left one column (if not at margin) and erase that cell.
+    // Backspace moves the cursor. Editors erase by writing a space explicitly.
     if (c == '\b') {
-        if (g_cur_col > 0) {
-            g_cur_col--;
-            screen_put_at(' ', g_cur_col, g_cur_row);
+        if (g_cur_col) g_cur_col--;
+        else if (g_cur_row) {
+            g_cur_row--;
+            g_cur_col = g_cols - 1U;
         }
         return;
     }

@@ -43,6 +43,11 @@ int input_push_char(char c) {
     if (!g_initialized) return 0;
 
     UINT64 flags = arch_irq_save();
+    if (c == 3 && task_interrupt_foreground()) {
+        wq_wake_all_locked(&g_waiters);
+        arch_irq_restore(flags);
+        return 1;
+    }
     UINT32 next  = (g_head + 1U) & INPUT_BUF_MASK;
     if (next == g_tail) {
         g_dropped++;
@@ -58,10 +63,18 @@ int input_push_char(char c) {
     return 1;
 }
 
+void input_wake_readers(void) {
+    wq_wake_all(&g_waiters);
+}
+
 char input_getc(void) {
     UINT64 flags = arch_irq_save();
-    while (g_head == g_tail) {
+    while (g_head == g_tail && !task_current()->interrupted) {
         wq_wait_locked(&g_waiters);
+    }
+    if (task_current()->interrupted) {
+        arch_irq_restore(flags);
+        return 0;
     }
 
     char c = g_buf[g_tail];

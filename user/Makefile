@@ -16,7 +16,8 @@ USER_CC ?= clang
 USER_LD ?= ld.lld
 include $(USER_SRC)/arch.mk
 
-PROGS := hello echo ls cat sh
+PROGS := hello echo ls cat sleep sh
+SH_MODULES := editor parser builtins
 
 USER_ARCHES := x86_64 aarch64 riscv64
 USER_LDFLAGS_riscv64 = --no-relax
@@ -34,9 +35,11 @@ $(OUT_DIR)/$(1)/%.o: $(USER_SRC)/%.c
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) -MMD -MP -c $$< -o $$@
 
+$(OUT_DIR)/$(1)/sh.elf: $(addprefix $(OUT_DIR)/$(1)/shell/,$(addsuffix .o,$(SH_MODULES)))
+
 $(call user_elfs,$(1)): $(OUT_DIR)/$(1)/%.elf: $(OUT_DIR)/$(1)/crt0.o $(OUT_DIR)/$(1)/%.o $(USER_SRC)/user.ld
 	$$(USER_LD) -T $(USER_SRC)/user.ld -nostdlib $$(USER_LDFLAGS_$(1)) $$(filter %.o,$$^) -o $$@
 endef
 
 $(foreach arch,$(USER_ARCHES),$(eval $(call user_rules,$(arch))))
--include $(foreach arch,$(USER_ARCHES),$(wildcard $(OUT_DIR)/$(arch)/*.d))
+-include $(foreach arch,$(USER_ARCHES),$(wildcard $(OUT_DIR)/$(arch)/*.d $(OUT_DIR)/$(arch)/shell/*.d))

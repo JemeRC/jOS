@@ -119,7 +119,7 @@ static inline UINT64 u_strlen(const char* s) {
 static inline int u_write_all(int fd, const char* data, UINT64 len) {
     while (len) {
         long n = sys_write(fd, data, len);
-        if (n <= 0) return -1;
+        if (n <= 0) return n < 0 ? (int)n : SYS_ERR_INVAL;
         data += n;
         len -= (UINT64)n;
     }
@@ -149,18 +149,44 @@ static inline int u_put_u64(UINT64 v) {
     return u_write_all(SYS_FD_STDOUT, buf, (UINT64)i);
 }
 
+static inline long sys_chdir(const char* path) {
+    return sys_call6(SYS_CHDIR, (UINT64)path, 0, 0, 0, 0, 0);
+}
+
+static inline long sys_getcwd(char* buf, UINT64 capacity) {
+    return sys_call6(SYS_GETCWD, (UINT64)buf, capacity, 0, 0, 0, 0);
+}
+
+static inline long sys_rename(const char* from, const char* to) {
+    return sys_call6(SYS_RENAME, (UINT64)from, (UINT64)to, 0, 0, 0, 0);
+}
+
+static inline long sys_env_get(UINT32 index, SysEnvVar* var) {
+    return sys_call6(SYS_ENV_GET, index, (UINT64)var, 0, 0, 0, 0);
+}
+
+static inline long sys_env_set(const char* name, const char* value) {
+    return sys_call6(SYS_ENV_SET, (UINT64)name, (UINT64)value, 0, 0, 0, 0);
+}
+
+static inline long sys_kill(int pid) {
+    return sys_call6(SYS_KILL, (UINT64)pid, 0, 0, 0, 0, 0);
+}
+
+static inline long sys_spawn_flags(const char* path, const char* const* argv, UINT32 flags) {
+    return sys_call6(SYS_SPAWN, (UINT64)path, (UINT64)argv, flags, 0, 0, 0);
+}
+
 static inline long sys_spawn(const char* path, const char* const* argv) {
-    return sys_call6(SYS_SPAWN,
-                     (UINT64)(unsigned long)path,
-                     (UINT64)(unsigned long)argv,
-                     0, 0, 0, 0);
+    return sys_spawn_flags(path, argv, 0);
+}
+
+static inline long sys_wait_flags(int pid, int* out_code, UINT32 flags) {
+    return sys_call6(SYS_WAIT, (UINT64)pid, (UINT64)out_code, flags, 0, 0, 0);
 }
 
 static inline long sys_wait(int pid, int* out_code) {
-    return sys_call6(SYS_WAIT,
-                     (UINT64)(long)pid,
-                     (UINT64)(unsigned long)out_code,
-                     0, 0, 0, 0);
+    return sys_wait_flags(pid, out_code, 0);
 }
 
 static inline long sys_readdir(int fd, SysDirent* out) {

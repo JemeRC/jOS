@@ -86,6 +86,8 @@ struct VfsOps {
     // lookup() and create() (when out != NULL) MUST return *out with +1 refcount.
     int  (*lookup)(VfsNode* dir, const char* name, VfsNode** out);
     int  (*create)(VfsNode* dir, const char* name, VfsNodeType type, VfsNode** out);
+    int  (*rename_file)(VfsNode* from, const char* old_name,
+                        VfsNode* to, const char* new_name);
     int  (*unlink)(VfsNode* dir, const char* name);
 
     // readdir() returns 1 if an entry was filled, 0 at end-of-dir, < 0 on error.
@@ -145,6 +147,10 @@ int  vfs_truncate(VfsFile* file, UINT64 new_size);
 int  vfs_stat(const char* path, VfsStat* out);
 int  vfs_fstat(VfsFile* file, VfsStat* out);
 int  vfs_mkdir(const char* path);
+int  vfs_chdir(const char* path);
+int  vfs_rename_file(const char* from, const char* to);
+// Resolve a task-relative path and check directories before collapsing '..'.
+int  vfs_task_path(const char* path, char out[VFS_PATH_MAX]);
 int  vfs_unlink(const char* path);
 
 // Reads the next directory entry into 'out'.

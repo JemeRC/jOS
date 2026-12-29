@@ -56,7 +56,7 @@ int  elf64_spawn(const char* path, const char* name, int* out_tid);
 // Loads 'path' from VFS, writes argc/argv onto the new process's user stack
 // via HHDM (16-byte aligned), and spawns it. Returns ELF_OK on success.
 int elf64_spawn_argv(const char* path, const char* name,
-                     int argc, const char* const* argv, int* out_tid);
+                     int argc, const char* const* argv, int background, int* out_tid);
 
 // Converts an ELF_ERR_* code to a short diagnostic string.
 const char* elf64_strerror(int err);

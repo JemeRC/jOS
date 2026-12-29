@@ -9,6 +9,8 @@
 SOURCE_DIR       = src
 BUILD_DIR        = build
 DEBUG_DIR        = debug
+# Deliver Ctrl+C to the guest on serial input.
+QEMU_SERIAL      = -chardev stdio,id=tty,signal=off -serial chardev:tty
 INCLUDE_DIR      = $(SOURCE_DIR)/include
 
 # ==============================================================================
@@ -281,7 +283,7 @@ check-efi:
 	@test -f "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
 run-efi: check-efi efi
-	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img -serial stdio
+	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img $(QEMU_SERIAL)
 
 debug-efi: check-efi efi
 	@mkdir -p $(DEBUG_DIR)
@@ -289,7 +291,7 @@ debug-efi: check-efi efi
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi.img \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi.log \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 # ==============================================================================
 # UEFI BUILD & RUN RULES (AArch64)
@@ -317,7 +319,7 @@ check-efi-aa64:
 	@test -f "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
 run-efi-aa64: check-efi-aa64 efi-aa64
-	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio -serial stdio
+	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio $(QEMU_SERIAL)
 
 debug-efi-aa64: check-efi-aa64 efi-aa64
 	@mkdir -p $(DEBUG_DIR)
@@ -326,7 +328,7 @@ debug-efi-aa64: check-efi-aa64 efi-aa64
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi_aa64.log \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 # ==============================================================================
 # BARE-METAL ARM64 BUILD & RUN RULES
@@ -359,7 +361,7 @@ run-arm64: arm64
 		-kernel $(BUILD_DIR)/stage2_aa64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_arm64.img,addr=0x44000000 \
 		-device ramfb \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 debug-arm64: arm64
 	@mkdir -p $(DEBUG_DIR)
@@ -369,7 +371,7 @@ debug-arm64: arm64
 		-device ramfb \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_arm64.log \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 # ==============================================================================
 # BARE-METAL RISC-V 64 BUILD & RUN RULES
@@ -403,7 +405,7 @@ run-riscv64: riscv64
 		-kernel $(BUILD_DIR)/stage2_riscv64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_riscv64.img,addr=0x84000000 \
 		-device ramfb \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 debug-riscv64: riscv64
 	@mkdir -p $(DEBUG_DIR)
@@ -414,7 +416,7 @@ debug-riscv64: riscv64
 		-device ramfb \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_riscv64.log \
-		-serial stdio
+		$(QEMU_SERIAL)
 
 # ==============================================================================
 # BIOS 64-BIT BUILD & RUN RULES
@@ -440,14 +442,14 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
 run-bios-64: bios-64
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 -serial stdio
+	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 $(QEMU_SERIAL)
 
 debug-bios-64: bios-64
 	@mkdir -p $(DEBUG_DIR)
 	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 \
 	-no-reboot -no-shutdown \
 	-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_64.log \
-	-serial stdio
+	$(QEMU_SERIAL)
 
 # ==============================================================================
 # UTILITY DIRECTIVES

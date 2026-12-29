@@ -11,7 +11,7 @@
 #ifndef SCHED_TASK_H
 #define SCHED_TASK_H
 
-#include <bootinfo.h>
+#include <syscall_abi.h>
 
 #define SCHED_MAX_TASKS          32U
 #define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
@@ -45,6 +45,11 @@ struct Task {
     TaskState       state;
     char            name[TASK_NAME_MAX];
     UINT32          parent_id;
+    char            cwd[SYS_PATH_MAX];
+    SysEnvVar       env[SYS_ENV_MAX];
+    int             background;         // No access to interactive input
+    int             interrupted;        // Delivered only at a user return boundary
+    Task*           waiting_child;
     int             detached;           // Reclaim on exit without waiting for join
 
     UINT64          sp;                 // Saved SP for arch_context_switch()
@@ -79,7 +84,7 @@ int    sched_is_ready(void);
 int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_user(const char* name, UINT64 as_root_phys,
-                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size);
+                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, int background);
 
 extern void arch_enter_user_mode(UINT64 entry, UINT64 user_sp, UINT64 kstack_top);
 
@@ -93,6 +98,11 @@ __attribute__((noreturn)) void task_exit_code(int code);
 int    task_join(int tid);
 int    task_join_code(int tid, int* out_code);
 void   task_reap_dead(void);
+int    task_cwd_in_use(const char* path);
+int    task_child_status(int tid);  // -1 invalid, 0 running, 1 exited
+int    task_interrupt_child(int tid);
+int    task_interrupt_foreground(void);
+void   task_check_interrupt(void);
 
 void   sched_set_preempt(int enabled);
 void   sched_set_quantum(UINT32 ticks);

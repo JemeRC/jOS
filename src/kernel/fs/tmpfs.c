@@ -259,6 +259,37 @@ static int tmpfs_create(VfsNode* dir, const char* name, VfsNodeType type, VfsNod
     return VFS_OK;
 }
 
+static int tmpfs_rename_file(VfsNode* from, const char* old_name,
+                             VfsNode* to, const char* new_name) {
+    TmpfsNode* src = from->fs_data;
+    TmpfsNode* dst = to->fs_data;
+    mutex_lock(&g_tmpfs_lock);
+    TmpfsNode** link = &src->children;
+    while (*link && !tmpfs_str_eq((*link)->name, old_name))
+        link = &(*link)->next_sibling;
+
+    TmpfsNode* file = *link;
+    int rc = VFS_OK;
+    if (!file) rc = VFS_ERR_NOENT;
+    else if (file->vnode.type != VFS_NODE_FILE) rc = VFS_ERR_ISDIR;
+    else {
+        for (TmpfsNode* n = dst->children; n; n = n->next_sibling) {
+            if (tmpfs_str_eq(n->name, new_name)) {
+                rc = VFS_ERR_EXIST;
+                break;
+            }
+        }
+        if (rc == VFS_OK) {
+            *link = file->next_sibling;
+            tmpfs_str_copy(file->name, sizeof(file->name), new_name);
+            file->next_sibling = dst->children;
+            dst->children = file;
+        }
+    }
+    mutex_unlock(&g_tmpfs_lock);
+    return rc;
+}
+
 static int tmpfs_unlink(VfsNode* dir, const char* name) {
     TmpfsNode* dtn = (TmpfsNode*)dir->fs_data;
     if (!dtn || dir->type != VFS_NODE_DIR) return VFS_ERR_NOTDIR;
@@ -335,6 +366,7 @@ static const VfsOps g_tmpfs_ops = {
     .lookup   = tmpfs_lookup,
     .create   = tmpfs_create,
     .unlink   = tmpfs_unlink,
+    .rename_file = tmpfs_rename_file,
     .readdir  = tmpfs_readdir,
     .release  = tmpfs_release
 };

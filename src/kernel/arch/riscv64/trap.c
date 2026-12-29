@@ -82,6 +82,7 @@ void riscv64_trap_dispatch(RiscvTrapFrame* f) {
     if (is_irq && (code == 5ULL || code == 9ULL)) {
         irq_dispatch((UINT32)code);
         sched_preempt_if_needed();
+        if ((f->sstatus & (1ULL << 8)) == 0ULL) task_check_interrupt();
         return;
     }
 

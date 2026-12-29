@@ -1,6 +1,7 @@
 """Run a serial console smoke test on the x86-64 BIOS image."""
 
 import os
+import re
 import selectors
 import subprocess
 import sys
@@ -29,17 +30,50 @@ def check_console(vm):
                 if marker not in data:
                     raise RuntimeError(f"Missing console output {marker!r}")
 
-        def command(line, *markers, prompt=b"jOS> "):
+            return bytes(data)
+
+        def command(line, *markers, prompt=b"jOS:/$ "):
             vm.stdin.write(line + b"\n")
             vm.stdin.flush()
-            expect(prompt, *markers)
+            return expect(prompt, *markers)
 
-        expect(b"jOS> ", b"ELF64 smoke test passed", b"jOS user shell (/bin/sh)")
-        command(b"help", b"builtins: help, pid, exit")
-        command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls")))
+        expect(b"jOS:/$ ", b"CWD smoke test passed", b"ELF64 smoke test passed",
+               b"jOS user shell (/bin/sh)")
+        command(b"help", b"builtins: help pid exit cd pwd")
+        command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
         command(b"echo hello jOS", b"\nhello jOS\n")
         command(b"cat /", b"cat: error reading /", b"exit status 1")
         command(b"echo" + b" x" * 16, b"too many arguments")
+        demo = b"jOS:/demo$ "
+        command(b"mkdir demo/; cd demo; pwd", b"\n/demo\n", prompt=demo)
+        command(b"touch 'two words'; ls", b"two words  (0 B)", prompt=demo)
+        command(b"cd /; cd -", b"\n/demo\n", prompt=demo)
+        command(b"cd missing/..", b"not found", prompt=demo)
+        command(b"cd /dev/null", b"not a directory", prompt=demo)
+        command(b"rmdir /demo", b"resource busy", prompt=demo)
+        command(b"cp /bin/echo copy; mv copy run; ./run 'a;b'", b"\na;b\n", prompt=demo)
+        command(b"cp /bin/hello run", b"already exists", prompt=demo)
+        command(b"mv run 'two words'", b"already exists", prompt=demo)
+        command(b'export WHO="two words"; echo "$WHO $PWD"', b"\ntwo words /demo\n", prompt=demo)
+        command(b"export PATH=/demo:/bin; run found", b"\nfound\n", prompt=demo)
+        command(b"rm run 'two words'; cd ..; rmdir demo")
+        command(b"echo ac\033[Db", b"\nabc\n")
+        command(b"\033[A", b"\nabc\n")
+        command(b"ech\tcompleted", b"\ncompleted\n")
+        command(b"ls /bi\t", b"hello  (")
+        vm.stdin.write(b"echo ignored\003")
+        vm.stdin.flush()
+        expect(b"jOS:/$ ", b"^C\n")
+        command(b"echo $?", b"\n130\n")
+        command(b"cat /dev/console & wait", b"cat done (0)")
+        output = command(b"mkdir busy; cd busy; sleep 60 & cd ..; jobs", b"sleep running")
+        command(b"rmdir busy", b"resource busy")
+        pid = re.search(rb"\[(\d+)\] sleep running", output)
+        if not pid:
+            raise RuntimeError("Missing background job ID")
+        command(b"kill " + pid[1], b"sleep done (130)")
+        command(b"rmdir busy; sleep 0 & wait", b"sleep done (0)")
+        command(b"cd busy", b"not found")
         command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=b"jShell> ")
         command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
 

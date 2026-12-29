@@ -165,6 +165,7 @@ void x86_64_exception_dispatch(InterruptFrame* f) {
     if (f->vector >= 32ULL) {
         irq_dispatch((UINT32)f->vector);
         sched_preempt_if_needed();
+        if ((f->cs & 3ULL) == 3ULL) task_check_interrupt();
         return;
     }
     

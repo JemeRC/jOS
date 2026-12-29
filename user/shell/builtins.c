@@ -1,0 +1,173 @@
+#include "sh.h"
+
+const char* const sh_builtins[] = {
+    "help", "pid", "exit", "cd", "pwd", "mkdir", "touch", "rm", "rmdir", "cp", "mv",
+    "env", "export", "unset", "jobs", "wait", "kill", "ps", "history", "clear",
+    "uname", "uptime", "free", 0
+};
+
+static int usage(const char* text) {
+    u_puts("usage: ");
+    u_puts(text);
+    u_puts("\n");
+    return 2;
+}
+
+static int change_dir(int argc, char** argv) {
+    if (argc > 2) return usage("cd [directory | -]");
+    const char* target = argc == 1 ? sh_var("HOME") : argv[1];
+    int previous = target && !u_strcmp(target, "-");
+    if (previous) target = sh_oldpwd;
+    if (!target || !*target) return sh_error("cd", target, SYS_ERR_INVAL);
+    long rc = sys_chdir(target);
+    if (rc < 0) return sh_error("cd", target, rc);
+    sh_copy(sh_oldpwd, sizeof(sh_oldpwd), sh_cwd);
+    rc = sys_getcwd(sh_cwd, sizeof(sh_cwd));
+    if (rc < 0) return sh_error("getcwd", 0, rc);
+    if (previous) {
+        u_puts(sh_cwd);
+        u_puts("\n");
+    }
+    return 0;
+}
+
+static long edit_file(const char* op, const char* path) {
+    if (!u_strcmp(op, "mkdir")) return sys_mkdir(path);
+    if (!u_strcmp(op, "touch")) {
+        long fd = sys_open(path, SYS_O_WRONLY | SYS_O_CREAT);
+        return fd < 0 ? fd : sys_close((int)fd);
+    }
+    SysStat st;
+    long rc = sys_stat(path, &st);
+    if (rc < 0) return rc;
+    if (!u_strcmp(op, "rmdir")) {
+        if (st.type != SYS_NODE_DIR) return SYS_ERR_NOTDIR;
+    } else if (st.type == SYS_NODE_DIR) return SYS_ERR_ISDIR;
+    return sys_unlink(path);
+}
+
+// Create an independent copy. Never truncate an existing destination, even
+// when different spellings of the same path are supplied.
+static int copy_file(const char* src, const char* dst) {
+    SysStat st;
+    long rc = sys_stat(src, &st);
+    if (rc < 0) return sh_error("cp", src, rc);
+    if (st.type != SYS_NODE_FILE) return sh_error("cp", src, SYS_ERR_INVAL);
+    long in = sys_open(src, SYS_O_RDONLY);
+    if (in < 0) return sh_error("cp", src, in);
+    long out = sys_open(dst, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_EXCL);
+    if (out < 0) {
+        sys_close((int)in);
+        return sh_error("cp", dst, out);
+    }
+    char data[512];
+    while ((rc = sys_read((int)in, data, sizeof(data))) > 0) {
+        rc = u_write_all((int)out, data, (UINT64)rc);
+        if (rc < 0) break;
+    }
+    sys_close((int)in);
+    sys_close((int)out);
+    if (rc < 0) {
+        sys_unlink(dst);
+        return sh_error("cp", dst, rc);
+    }
+    return 0;
+}
+
+static int environment(int argc, char** argv) {
+    if (!u_strcmp(argv[0], "env")) {
+        if (argc != 1) return usage("env");
+        for (UINT32 i = 0; i < SYS_ENV_MAX; i++) {
+            SysEnvVar pair;
+            if (sys_env_get(i, &pair) < 0) return 1;
+            if (!pair.name[0]) continue;
+            u_puts(pair.name);
+            u_puts("=");
+            u_puts(pair.value);
+            u_puts("\n");
+        }
+        u_puts("PWD=");
+        u_puts(sh_cwd);
+        u_puts("\n");
+        return 0;
+    }
+    if (argc != 2) return usage("export NAME=value | unset NAME");
+    char* key = argv[1];
+    char* value = 0;
+    if (!u_strcmp(argv[0], "export")) {
+        value = key;
+        while (*value && *value != '=') value++;
+        if (!*value) return usage("export NAME=value");
+        *value++ = 0;
+    }
+    if (!u_strcmp(key, "PWD") || !u_strcmp(key, "OLDPWD"))
+        return sh_error(argv[0], key, SYS_ERR_ACCESS);
+    long rc = sys_env_set(key, value);
+    if (rc < 0) return sh_error(argv[0], key, rc);
+    sh_env_refresh();
+    return 0;
+}
+
+int sh_builtin(int argc, char** argv) {
+    const char* op = argv[0];
+    if (!u_strcmp(op, "cd")) return change_dir(argc, argv);
+    if (!u_strcmp(op, "jobs") || !u_strcmp(op, "wait") || !u_strcmp(op, "kill"))
+        return sh_jobs(argc, argv);
+    if (!u_strcmp(op, "export") || !u_strcmp(op, "env") || !u_strcmp(op, "unset"))
+        return environment(argc, argv);
+    if (!u_strcmp(op, "mkdir") || !u_strcmp(op, "touch") ||
+        !u_strcmp(op, "rm") || !u_strcmp(op, "rmdir")) {
+        if (argc < 2) return usage("mkdir | touch | rm | rmdir <path> ...");
+        int status = 0;
+        for (int i = 1; i < argc; i++) {
+            long rc = edit_file(op, argv[i]);
+            if (rc < 0) status = sh_error(op, argv[i], rc);
+        }
+        return status;
+    }
+    if (!u_strcmp(op, "cp") || !u_strcmp(op, "mv")) {
+        if (argc != 3) return usage("cp | mv <file> <new-file>");
+        if (!u_strcmp(op, "cp")) return copy_file(argv[1], argv[2]);
+        long rc = sys_rename(argv[1], argv[2]);
+        return rc < 0 ? sh_error(op, rc == SYS_ERR_EXIST ? argv[2] : argv[1], rc) : 0;
+    }
+    if (argc != 1) return usage(op);
+
+    if (!u_strcmp(op, "help")) {
+        u_puts("builtins:");
+        for (UINT32 i = 0; sh_builtins[i]; i++) {
+            u_puts(" ");
+            u_puts(sh_builtins[i]);
+        }
+        u_puts("\nprograms: hello echo ls cat sleep sh\n"
+               "Use quotes, $NAME, ; and &. Tab completes, arrows edit, Ctrl+C interrupts.\n"
+               "Try: mkdir demo; cd demo; touch file; ls\n");
+    } else if (!u_strcmp(op, "pwd")) {
+        u_puts(sh_cwd);
+        u_puts("\n");
+    } else if (!u_strcmp(op, "pid")) {
+        sh_print_number(sys_getpid());
+        u_puts("\n");
+    } else if (!u_strcmp(op, "history")) {
+        sh_history();
+    } else if (!u_strcmp(op, "clear")) {
+        return sys_call6(SYS_CLEAR, 0, 0, 0, 0, 0, 0) < 0;
+    } else if (!u_strcmp(op, "ps")) {
+        return sys_call6(SYS_PS, 0, 0, 0, 0, 0, 0) < 0;
+    } else if (!u_strcmp(op, "uptime")) {
+        sh_print_number(sys_uptime_ms());
+        u_puts(" ms\n");
+    } else if (!u_strcmp(op, "free")) {
+        sh_print_number(sys_call6(SYS_FREE_PAGES, 0, 0, 0, 0, 0, 0) * 4);
+        u_puts(" KiB free\n");
+    } else if (!u_strcmp(op, "uname")) {
+#if defined(__x86_64__)
+        u_puts("jOS x86_64\n");
+#elif defined(__aarch64__)
+        u_puts("jOS aarch64\n");
+#else
+        u_puts("jOS riscv64\n");
+#endif
+    }
+    return 0;
+}

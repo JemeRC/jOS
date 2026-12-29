@@ -11,6 +11,7 @@
 // ==============================================================================
 
 #include <fs/vfs.h>
+#include <sched/task.h>
 #include <arch/cpu.h>
 #include <mm/kheap.h>
 #include <lib/kprintf.h>
@@ -632,6 +633,80 @@ int vfs_fstat(VfsFile* file, VfsStat* out) {
     return node_fill_stat(file->node, out);
 }
 
+// Raw VFS entry points use absolute paths. Only the syscall layer resolves
+// user-supplied names relative to the calling task.
+int vfs_task_path(const char* path, char out[VFS_PATH_MAX]) {
+    Task* t = task_current();
+    if (!t || !path || !*path) return VFS_ERR_INVAL;
+
+    // Normalization alone would let "missing/.." or "file/." succeed.
+    // Validate each prefix followed by a slash, including a trailing slash.
+    char prefix[VFS_PATH_MAX];
+    for (UINT32 i = 0; path[i]; i++) {
+        if (i + 1U >= VFS_PATH_MAX) return VFS_ERR_NAMETOOLONG;
+        if (path[i] == '/' && i && path[i - 1] != '/') {
+            prefix[i] = '\0';
+            int rc = vfs_normalize_path_from(t->cwd, prefix, out, VFS_PATH_MAX);
+            if (rc != VFS_OK) return rc;
+            VfsStat st;
+            rc = vfs_stat(out, &st);
+            if (rc != VFS_OK) return rc;
+            if (st.type != VFS_NODE_DIR) return VFS_ERR_NOTDIR;
+        }
+        prefix[i] = path[i];
+    }
+    return vfs_normalize_path_from(t->cwd, path, out, VFS_PATH_MAX);
+}
+
+int vfs_chdir(const char* path) {
+    char norm[VFS_PATH_MAX];
+    int rc = vfs_task_path(path, norm);
+    if (rc != VFS_OK) return rc;
+
+    // Keep the lookup and publication atomic with respect to directory removal.
+    mutex_lock(&g_vfs_lock);
+    VfsNode* node = 0;
+    rc = vfs_resolve_node_locked(norm, &node);
+    if (rc == VFS_OK) {
+        if (node->type != VFS_NODE_DIR) rc = VFS_ERR_NOTDIR;
+        else vfs_str_copy(task_current()->cwd, SYS_PATH_MAX, norm);
+        vfs_node_unref(node);
+    }
+    mutex_unlock(&g_vfs_lock);
+    return rc;
+}
+
+// Both paths have already been resolved by the syscall layer. Only regular
+// files may move, so directory paths cached by live tasks remain stable.
+int vfs_rename_file(const char* from, const char* to) {
+    char src[VFS_PATH_MAX], dst[VFS_PATH_MAX];
+    char old_name[VFS_NAME_MAX + 1U], new_name[VFS_NAME_MAX + 1U];
+    int rc = path_split_parent(from, src, sizeof(src), old_name, sizeof(old_name));
+    if (rc != VFS_OK) return rc;
+    rc = path_split_parent(to, dst, sizeof(dst), new_name, sizeof(new_name));
+    if (rc != VFS_OK) return rc;
+
+    mutex_lock(&g_vfs_lock);
+    VfsNode *a = 0, *b = 0;
+    const char* tail;
+    const VfsMount* source_mount = find_mount_locked(src, &tail);
+    if (!source_mount || source_mount != find_mount_locked(dst, &tail)) {
+        rc = VFS_ERR_ACCESS;
+    } else {
+        rc = vfs_resolve_node_locked(src, &a);
+        if (rc == VFS_OK) rc = vfs_resolve_node_locked(dst, &b);
+        if (rc == VFS_OK) {
+            if (a->type != VFS_NODE_DIR || b->type != VFS_NODE_DIR) rc = VFS_ERR_NOTDIR;
+            else if (!a->ops || !a->ops->rename_file) rc = VFS_ERR_NOSYS;
+            else rc = a->ops->rename_file(a, old_name, b, new_name);
+        }
+    }
+    if (a) vfs_node_unref(a);
+    if (b) vfs_node_unref(b);
+    mutex_unlock(&g_vfs_lock);
+    return rc;
+}
+
 int vfs_mkdir(const char* path) {
     if (!g_vfs_ready) return VFS_ERR_INVAL;
 
@@ -678,6 +753,11 @@ int vfs_unlink(const char* path) {
     if (norm[0] == '/' && norm[1] == '\0') return VFS_ERR_BUSY;
 
     mutex_lock(&g_vfs_lock);
+
+    if (task_cwd_in_use(norm)) {
+        mutex_unlock(&g_vfs_lock);
+        return VFS_ERR_BUSY;
+    }
 
     // Refuse removing an active mount point directly.
     for (UINT32 i = 0U; i < VFS_MAX_MOUNTS; i++) {

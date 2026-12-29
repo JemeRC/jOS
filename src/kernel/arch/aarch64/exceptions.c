@@ -94,6 +94,7 @@ void aa64_exception_dispatch(Aa64ExceptionFrame* f) {
         }
         gicv2_handle_irq();
         sched_preempt_if_needed();
+        if (f->vector_id == 9ULL) task_check_interrupt();
         return;
     }
 

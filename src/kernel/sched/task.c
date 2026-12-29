@@ -172,6 +172,8 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     memset(t, 0, sizeof(Task));
     t->id           = id;
     t->parent_id    = g_current->id;
+    memcpy(t->cwd, g_current->cwd, sizeof(t->cwd));
+    memcpy(t->env, g_current->env, sizeof(t->env));
     t->used         = 1;
     t->state        = TASK_READY;
     if (!name) name = "task";
@@ -304,7 +306,7 @@ int task_fd_init_stdio(Task* t) {
     VfsFile* f_out = 0;
     VfsFile* f_err = 0;
 
-    int rc = vfs_open("/dev/console", VFS_O_RDONLY, &f_in);
+    int rc = vfs_open(t->background ? "/dev/null" : "/dev/console", VFS_O_RDONLY, &f_in);
     if (rc != VFS_OK) return rc;
 
     rc = vfs_open("/dev/console", VFS_O_WRONLY, &f_out);
@@ -410,6 +412,7 @@ void sched_init(void) {
 
     // Slot 0 represents the currently running kernel_main() context.
     Task* boot         = &g_tasks[0];
+    memcpy(boot->cwd, "/", 2);
     boot->used         = 1;
     boot->state        = TASK_RUNNING;
     memcpy(boot->name, "boot", sizeof("boot"));
@@ -471,12 +474,13 @@ static void user_task_trampoline(void* arg) {
     if (!self || self->as_root_phys == 0ULL) {
         task_exit_code(-1);
     }
+    task_check_interrupt();
     arch_enter_user_mode(self->user_entry, self->user_sp, self->kstack_top);
     task_exit_code(-1);
 }
 
 int task_create_user(const char* name, UINT64 as_root_phys,
-                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size) {
+                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, int background) {
     if (!g_sched_ready || as_root_phys == 0ULL || user_entry == 0ULL || user_sp == 0ULL) {
         return -1;
     }
@@ -495,6 +499,7 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     // Hold in TASK_BLOCKED while opening stdio so the scheduler cannot run it
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
+    t->background   = background || g_current->background;
     t->as_root_phys = as_root_phys;
     t->user_entry   = user_entry;
     t->user_sp      = user_sp;
@@ -533,6 +538,10 @@ void task_sleep_ms(UINT64 ms) {
     }
 
     UINT64 flags  = arch_irq_save();
+    if (g_current->interrupted) {
+        arch_irq_restore(flags);
+        return;
+    }
     UINT64 now_ms = time_get_ms();
     UINT64 wake   = now_ms + ms;
     if (wake < now_ms) {
@@ -570,6 +579,77 @@ void task_exit(void) {
     task_exit_code(0);
 }
 
+// Called while VFS serializes directory changes and unlink.
+int task_cwd_in_use(const char* path) {
+    UINT64 flags = arch_irq_save();
+    int busy = 0;
+    for (UINT32 i = 0; i < SCHED_MAX_TASKS; i++) {
+        const Task* t = &g_tasks[i];
+        if (t->used && t->state != TASK_DEAD && !strcmp(t->cwd, path)) {
+            busy = 1;
+            break;
+        }
+    }
+    arch_irq_restore(flags);
+    return busy;
+}
+
+static Task* user_child_locked(int tid) {
+    if (tid < 2 || !g_current) return 0;
+    Task* t = &g_tasks[(UINT32)tid % SCHED_MAX_TASKS];
+    if (!t->used || !t->as_root_phys || t->id != (UINT32)tid ||
+        t->parent_id != g_current->id || t->detached) return 0;
+    return t;
+}
+
+int task_child_status(int tid) {
+    UINT64 flags = arch_irq_save();
+    Task* t = user_child_locked(tid);
+    int status = t ? (t->state == TASK_DEAD) : -1;
+    arch_irq_restore(flags);
+    return status;
+}
+
+// IRQ handlers only request cancellation. Never discard an active kernel
+// stack or release a process while it holds a filesystem lock.
+static void interrupt_locked(Task* t) {
+    t->interrupted = 1;
+    if (t->state == TASK_SLEEPING) {
+        t->state = TASK_READY;
+        t->wake_ms = 0;
+        g_need_resched = 1;
+    }
+}
+
+int task_interrupt_child(int tid) {
+    UINT64 flags = arch_irq_save();
+    Task* t = user_child_locked(tid);
+    int ok = t && t->state != TASK_DEAD;
+    if (ok) {
+        for (; t && t->as_root_phys; t = t->waiting_child) interrupt_locked(t);
+    }
+    arch_irq_restore(flags);
+    return ok;
+}
+
+int task_interrupt_foreground(void) {
+    UINT64 flags = arch_irq_save();
+    // The boot task waits for the login shell. Ctrl+C at a prompt belongs
+    // to the line editor. Otherwise interrupt the innermost waited command.
+    Task* shell = g_tasks[0].waiting_child;
+    Task* t = shell && shell->as_root_phys ? shell->waiting_child : 0;
+    while (t && t->waiting_child) t = t->waiting_child;
+    int ok = t && t->as_root_phys && t->state != TASK_DEAD;
+    if (ok) interrupt_locked(t);
+    arch_irq_restore(flags);
+    return ok;
+}
+
+void task_check_interrupt(void) {
+    if (g_current && g_current->as_root_phys && g_current->interrupted)
+        task_exit_code(130);
+}
+
 int task_join_code(int tid, int* out_code) {
     if (!g_sched_ready || tid < 2) return 0;
     UINT64 flags = arch_irq_save();
@@ -580,11 +660,13 @@ int task_join_code(int tid, int* out_code) {
         return 0;
     }
 
+    g_current->waiting_child = t;
     t->joiner_count++;
     while (t->used && t->state != TASK_DEAD) {
         wq_wait_locked(&t->join_waiters);
     }
 
+    g_current->waiting_child = 0;
     if (t->used && t->joiner_count > 0U) {
         if (out_code) {
             *out_code = t->exit_code;

@@ -445,7 +445,7 @@ int elf64_load_vfs(const char* path, Elf64LoadResult* out) {
 }
 
 int elf64_spawn_argv(const char* path, const char* name,
-                     int argc, const char* const* argv, int* out_tid) {
+                     int argc, const char* const* argv, int background, int* out_tid) {
     if (argc < 0 || (UINT32)argc > SYS_ARGC_MAX) {
         return ELF_ERR_INVAL;
     }
@@ -525,7 +525,7 @@ int elf64_spawn_argv(const char* path, const char* name,
                                loaded.as_root_phys,
                                loaded.entry,
                                sp,
-                               0ULL);
+                               0ULL, background);
     if (tid < 0) {
         vmm_arch_user_destroy(loaded.as_root_phys);
         return ELF_ERR_SPAWN;
@@ -539,5 +539,5 @@ int elf64_spawn_argv(const char* path, const char* name,
 int elf64_spawn(const char* path, const char* name, int* out_tid) {
     if (!path) return ELF_ERR_INVAL;
     const char* argv0[1] = { path };
-    return elf64_spawn_argv(path, name, 1, argv0, out_tid);
+    return elf64_spawn_argv(path, name, 1, argv0, 0, out_tid);
 }

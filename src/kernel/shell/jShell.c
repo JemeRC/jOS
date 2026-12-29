@@ -172,6 +172,7 @@ void jShell_run(void) {
     char*  argv[KSH_MAX_ARGS];
     UINT32 len          = 0U;
     int    prev_was_cr  = 0;
+    int    escape       = 0;
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
     kprintf("\n[OK] jShell ready (type 'help')\n");
@@ -180,6 +181,27 @@ void jShell_run(void) {
 
     while (1) {
         char c = input_getc();
+
+        // Ignore unsupported terminal keys instead of inserting "[A" etc.
+        if (c == 27) {
+            escape = 1;
+            continue;
+        }
+        if (escape == 1 && (c == '[' || c == 'O')) {
+            escape = 2;
+            continue;
+        }
+        if (escape == 2 && c >= ' ') {
+            if (c >= '@' && c <= '~') escape = 0;
+            continue;
+        }
+        escape = 0;
+        if (c == 3) {
+            len = 0;
+            console_puts("^C\n");
+            jShell_prompt();
+            continue;
+        }
 
         // Collapse CRLF pairs into a single newline submission.
         if (c == '\n' && prev_was_cr) {

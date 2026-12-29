@@ -20,6 +20,7 @@ EMBED_USER_BIN hello
 EMBED_USER_BIN echo
 EMBED_USER_BIN ls
 EMBED_USER_BIN cat
+EMBED_USER_BIN sleep
 EMBED_USER_BIN sh
 
 #if defined(__x86_64__)

@@ -2,7 +2,7 @@
 #include "jos_user.h"
 
 int main(int argc, char** argv) {
-    const char* path = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "/";
+    const char* path = (argc > 1 && argv[1][0] != '\0') ? argv[1] : ".";
 
     long fd = sys_open(path, SYS_O_RDONLY);
     if (fd < 0L) {

@@ -2,7 +2,7 @@
 // ==============================================================================
 // jOS Portable System Call Dispatcher Implementation
 // Target:      Architecture-agnostic (Kernel)
-// Description: Implements SYS_EXIT..SYS_UPTIME_MS over VFS, per-task FD tables,
+// Description: Implements file, process, environment and console operations,
 //              timer, and scheduler. Copies user buffers page-by-page through
 //              HHDM after VA-range and page-table validation (immune to RISC-V
 //              SUM, ARM64 PAN, and x86_64 SMAP faults).
@@ -22,6 +22,10 @@
 #include <sched/task.h>
 
 #include <lib/kprintf.h>
+#include <lib/string.h>
+#include <lib/console.h>
+#include <drivers/input.h>
+#include <drivers/serial.h>
 #include <lib/panic.h>
 
 #include <exec/elf64.h>
@@ -315,11 +319,69 @@ static long sys_read(Task* self, int fd, UINT64 buf_user, UINT64 len, int from_u
     return (long)total;
 }
 
+static int resolve_path(UINT64 addr, char* out, int from_user) {
+    char raw[SYS_PATH_MAX];
+    int rc = copy_str_from_user(addr, raw, sizeof(raw), from_user);
+    return rc == SYS_OK ? vfs_task_path(raw, out) : rc;
+}
+
+static long sys_chdir(UINT64 addr, int from_user) {
+    char raw[SYS_PATH_MAX];
+    int rc = copy_str_from_user(addr, raw, sizeof(raw), from_user);
+    return rc == SYS_OK ? vfs_chdir(raw) : rc;
+}
+
+static long sys_getcwd(Task* self, UINT64 buf, UINT64 size, int from_user) {
+    UINT64 len = strlen(self->cwd);
+    if (!buf) return SYS_ERR_FAULT;
+    if (size <= len) return SYS_ERR_NAMETOOLONG;
+    int rc = copy_to_user(buf, self->cwd, len + 1U, from_user);
+    return rc == SYS_OK ? (long)len : rc;
+}
+
+static long sys_rename(UINT64 from, UINT64 to, int from_user) {
+    char src[SYS_PATH_MAX], dst[SYS_PATH_MAX];
+    int rc = resolve_path(from, src, from_user);
+    if (rc != SYS_OK) return rc;
+    rc = resolve_path(to, dst, from_user);
+    return rc == SYS_OK ? vfs_rename_file(src, dst) : rc;
+}
+
+static long sys_env_set(Task* self, UINT64 key, UINT64 value, int from_user) {
+    SysEnvVar var = {0};
+    int rc = copy_str_from_user(key, var.name, sizeof(var.name), from_user);
+    if (rc != SYS_OK) return rc;
+    if (!var.name[0]) return SYS_ERR_INVAL;
+    for (UINT32 i = 0; var.name[i]; i++) {
+        char c = var.name[i];
+        if (c != '_' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') &&
+            !(i && c >= '0' && c <= '9')) return SYS_ERR_INVAL;
+    }
+    if (value) {
+        rc = copy_str_from_user(value, var.value, sizeof(var.value), from_user);
+        if (rc != SYS_OK) return rc;
+    }
+    SysEnvVar* free_slot = 0;
+    for (UINT32 i = 0; i < SYS_ENV_MAX; i++) {
+        SysEnvVar* entry = &self->env[i];
+        if (!strcmp(entry->name, var.name)) {
+            if (value) *entry = var;
+            else memset(entry, 0, sizeof(*entry));
+            return SYS_OK;
+        }
+        if (!entry->name[0] && !free_slot) free_slot = entry;
+    }
+    if (!value) return SYS_OK;
+    if (!free_slot) return SYS_ERR_NOMEM;
+    *free_slot = var;
+    return SYS_OK;
+}
+
 static long sys_open(Task* self, UINT64 path_user, UINT32 flags, int from_user) {
     if ((flags & ~SYS_O_ALL) != 0U) return SYS_ERR_INVAL;
 
     char kpath[SYS_PATH_MAX];
-    int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
+    int rc = resolve_path(path_user, kpath, from_user);
     if (rc != SYS_OK) return rc;
 
     return task_fd_open(self, kpath, flags);
@@ -345,7 +407,7 @@ static long sys_stat(UINT64 path_user, UINT64 st_user, int from_user) {
     if (st_user == 0ULL) return SYS_ERR_FAULT;
 
     char kpath[SYS_PATH_MAX];
-    int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
+    int rc = resolve_path(path_user, kpath, from_user);
     if (rc != SYS_OK) return rc;
 
     VfsStat vst;
@@ -373,15 +435,29 @@ static long sys_fstat(Task* self, int fd, UINT64 st_user, int from_user) {
 }
 
 static long sys_mkdir(UINT64 path_user, int from_user) {
-    char kpath[SYS_PATH_MAX];
-    int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
+    // A final slash on a newly created directory is valid.
+    char raw[SYS_PATH_MAX], kpath[SYS_PATH_MAX];
+    int rc = copy_str_from_user(path_user, raw, sizeof(raw), from_user);
+    if (rc != SYS_OK) return rc;
+    UINT64 n = strlen(raw);
+    while (n > 1 && raw[n - 1] == '/') raw[--n] = 0;
+    rc = vfs_task_path(raw, kpath);
     if (rc != SYS_OK) return rc;
     return vfs_mkdir(kpath);
 }
 
 static long sys_unlink(UINT64 path_user, int from_user) {
-    char kpath[SYS_PATH_MAX];
-    int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
+    char raw[SYS_PATH_MAX], kpath[SYS_PATH_MAX];
+    int rc = copy_str_from_user(path_user, raw, sizeof(raw), from_user);
+    if (rc != SYS_OK) return rc;
+    UINT64 end = strlen(raw);
+    while (end && raw[end - 1] == '/') end--;
+    UINT64 start = end;
+    while (start && raw[start - 1] != '/') start--;
+    if ((end - start == 1 && raw[start] == '.') ||
+        (end - start == 2 && raw[start] == '.' && raw[start + 1] == '.'))
+        return SYS_ERR_INVAL;
+    rc = vfs_task_path(raw, kpath);
     if (rc != SYS_OK) return rc;
     return vfs_unlink(kpath);
 }
@@ -412,9 +488,10 @@ static long sys_readdir(Task* self, int fd, UINT64 ent_user, int from_user) {
     return (crc == SYS_OK) ? 1L : (long)crc;
 }
 
-static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
+static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from_user) {
+    if (flags & ~(UINT64)SYS_SPAWN_BACKGROUND) return SYS_ERR_INVAL;
     char kpath[SYS_PATH_MAX];
-    int rc = copy_str_from_user(path_user, kpath, sizeof(kpath), from_user);
+    int rc = resolve_path(path_user, kpath, from_user);
     if (rc != SYS_OK) return rc;
 
     char*       kargv[SYS_ARGC_MAX];
@@ -460,7 +537,7 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
 
     int tid = -1;
     int erc = elf64_spawn_argv(kpath, kpath, argc,
-                               (const char* const*)kargv, &tid);
+                               (const char* const*)kargv, (flags & SYS_SPAWN_BACKGROUND) != 0, &tid);
 
     for (int j = 0; j < argc; j++) {
         kfree(kargv[j]);
@@ -476,7 +553,13 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, int from_user) {
     return (long)tid;
 }
 
-static long sys_wait(int pid, UINT64 out_code_user, int from_user) {
+static long sys_wait(int pid, UINT64 out_code_user, UINT64 flags, int from_user) {
+    if (flags & ~(UINT64)SYS_WAIT_NOHANG) return SYS_ERR_INVAL;
+    if (flags & SYS_WAIT_NOHANG) {
+        int state = task_child_status(pid);
+        if (state < 0) return SYS_ERR_NOENT;
+        if (!state) return 0;
+    }
     if (pid < 2) return SYS_ERR_INVAL;
     if (out_code_user && check_output(out_code_user, sizeof(int), from_user) != SYS_OK)
         return SYS_ERR_FAULT;
@@ -566,10 +649,44 @@ static long syscall_dispatch_internal(UINT64 num,
             return (long)time_get_ms();
         
         case SYS_SPAWN:
-            return sys_spawn(a0, a1, from_user);
+            return sys_spawn(a0, a1, a2, from_user);
 
         case SYS_WAIT:
-            return sys_wait((int)a0, a1, from_user);
+            return sys_wait((int)a0, a1, a2, from_user);
+
+        case SYS_CHDIR:
+            return sys_chdir(a0, from_user);
+
+        case SYS_GETCWD:
+            return sys_getcwd(self, a0, a1, from_user);
+
+        case SYS_RENAME:
+            return sys_rename(a0, a1, from_user);
+
+        case SYS_ENV_GET:
+            if (a0 >= SYS_ENV_MAX) return SYS_ERR_INVAL;
+            return copy_to_user(a1, &self->env[a0], sizeof(SysEnvVar), from_user);
+
+        case SYS_ENV_SET:
+            return sys_env_set(self, a0, a1, from_user);
+
+        case SYS_CLEAR:
+            console_clear();
+            serial_puts("\033[2J\033[H");
+            return SYS_OK;
+
+        case SYS_PS:
+            sched_dump_tasks();
+            return SYS_OK;
+
+        case SYS_FREE_PAGES:
+            return (long)pmm_get_free_pages();
+
+        case SYS_KILL:
+            if (a0 > 0x7FFFFFFFULL || !task_interrupt_child((int)a0))
+                return SYS_ERR_NOENT;
+            input_wake_readers();
+            return SYS_OK;
 
         default:
             return SYS_ERR_NOSYS;
@@ -579,7 +696,10 @@ static long syscall_dispatch_internal(UINT64 num,
 long syscall_dispatch_from_user(UINT64 num,
                                 UINT64 a0, UINT64 a1, UINT64 a2,
                                 UINT64 a3, UINT64 a4, UINT64 a5) {
-    return syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
+    task_check_interrupt();
+    long result = syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
+    task_check_interrupt();
+    return result;
 }
 
 long syscall_dispatch_kernel(UINT64 num,

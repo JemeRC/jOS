@@ -955,6 +955,42 @@ static void vfs_smoke_test(void) {
 // 4F. SYSCALL DISPATCHER & PER-TASK FD TABLE SMOKE TEST
 // ==============================================================================
 
+static void cwd_test_child(void* arg) {
+    (void)arg;
+    char cwd[SYS_PATH_MAX];
+    if (syscall_dispatch_kernel(SYS_GETCWD, (UINT64)cwd, sizeof(cwd), 0, 0, 0, 0) != 9 ||
+        strcmp(cwd, "/cwd-test") ||
+        syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"../dev", 0, 0, 0, 0, 0) != SYS_OK ||
+        vfs_unlink("/cwd-test") != VFS_ERR_BUSY) {
+        PANIC("CWD test: inheritance or active directory protection failed");
+    }
+    long fd = syscall_dispatch_kernel(SYS_OPEN, (UINT64)"./null", SYS_O_RDONLY, 0, 0, 0, 0);
+    if (fd < 0 || syscall_dispatch_kernel(SYS_CLOSE, (UINT64)fd, 0, 0, 0, 0, 0) != SYS_OK)
+        PANIC("CWD test: relative devfs open failed");
+}
+
+static void cwd_smoke_test(void) {
+    char cwd[SYS_PATH_MAX];
+    cwd[0] = '!';
+    if (syscall_dispatch_kernel(SYS_GETCWD, (UINT64)cwd, 1, 0, 0, 0, 0) != SYS_ERR_NAMETOOLONG ||
+        cwd[0] != '!' ||
+        syscall_dispatch_from_user(SYS_GETCWD, 0, sizeof(cwd), 0, 0, 0, 0) != SYS_ERR_FAULT ||
+        syscall_dispatch_kernel(SYS_MKDIR, (UINT64)"cwd-test", 0, 0, 0, 0, 0) != SYS_OK ||
+        syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"./cwd-test//.", 0, 0, 0, 0, 0) != SYS_OK ||
+        syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"/dev/null", 0, 0, 0, 0, 0) != SYS_ERR_NOTDIR ||
+        syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"missing/..", 0, 0, 0, 0, 0) != SYS_ERR_NOENT)
+        PANIC("CWD test: bounds, creation or directory validation failed");
+
+    int child = task_create("cwd_test", cwd_test_child, 0, 0);
+    if (!task_join(child) ||
+        syscall_dispatch_kernel(SYS_GETCWD, (UINT64)cwd, 10, 0, 0, 0, 0) != 9 ||
+        strcmp(cwd, "/cwd-test") ||
+        syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"../..", 0, 0, 0, 0, 0) != SYS_OK ||
+        syscall_dispatch_kernel(SYS_UNLINK, (UINT64)"cwd-test", 0, 0, 0, 0, 0) != SYS_OK)
+        PANIC("CWD test: isolation or cleanup failed");
+    kprintf("[OK] CWD smoke test passed\n");
+}
+
 static void syscall_test_worker(void* arg) {
     (void)arg;
     Task* self = task_current();
@@ -962,6 +998,8 @@ static void syscall_test_worker(void* arg) {
     if (task_fd_init_stdio(self) != VFS_OK) {
         PANIC("SYSCALL test failed: task_fd_init_stdio failed");
     }
+
+    cwd_smoke_test();
 
     // Verify stdio access directions (fd 0 = RO, fd 1/2 = WO).
     UINT8 dummy = 0U;
@@ -1279,7 +1317,7 @@ static int run_user_blob(const char* name, UINT64 hhdm_offset,
         }
     }
 
-    int tid = task_create_user(name, as, UTEST_CODE_VA, UTEST_STACK_TOP, 0ULL);
+    int tid = task_create_user(name, as, UTEST_CODE_VA, UTEST_STACK_TOP, 0ULL, 0);
     if (tid < 0) {
         vmm_arch_user_destroy(as);
         PANIC("USER test '%s': task_create_user failed", name);
@@ -1331,6 +1369,8 @@ extern const UINT8 g_ls_elf_start[];
 extern const UINT8 g_ls_elf_end[];
 extern const UINT8 g_cat_elf_start[];
 extern const UINT8 g_cat_elf_end[];
+extern const UINT8 g_sleep_elf_start[];
+extern const UINT8 g_sleep_elf_end[];
 extern const UINT8 g_sh_elf_start[];
 extern const UINT8 g_sh_elf_end[];
 
@@ -1357,6 +1397,7 @@ static int install_user_bins(void) {
         { "/bin/echo",  g_echo_elf_start,  g_echo_elf_end },
         { "/bin/ls",    g_ls_elf_start,    g_ls_elf_end },
         { "/bin/cat",   g_cat_elf_start,   g_cat_elf_end },
+        { "/bin/sleep", g_sleep_elf_start, g_sleep_elf_end },
         { "/bin/sh",    g_sh_elf_start,    g_sh_elf_end },
     };
     int rc = vfs_mkdir("/bin");
