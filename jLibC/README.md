@@ -1,6 +1,6 @@
 # jLibC
 
-jLibC is the freestanding C library for jOS user programs. The [user build](../user/Makefile) links a static archive for each architecture. [crt0.S](../user/crt0.S) calls `main` and passes its result to `exit`, which runs registered handlers and flushes streams. The kernel uses its own runtime.
+jLibC is the freestanding C library for jOS user programs. The [user build](../user/Makefile) links a static archive for each architecture. The standalone [Linux ABI probe](../user/abi_probe.S) bypasses jLibC and uses raw Linux calls. [crt0.S](../user/crt0.S) calls `main` and passes its result to `exit`, which runs registered handlers and flushes streams. The kernel uses its own runtime.
 
 ## Build and test
 

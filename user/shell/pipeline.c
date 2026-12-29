@@ -10,6 +10,11 @@ static int is_builtin(const char* name) {
 static long launch(const Command* cmd, UINT32 flags) {
     const char* name = cmd->argv[0];
     const char* const* args = (const char* const*)cmd->argv;
+    // Generic ELF headers cannot distinguish both syscall conventions.
+    if (!u_strcmp(name, "linux")) {
+        flags |= SYS_SPAWN_LINUX;
+        name = *++args;
+    }
     for (const char* p = name; *p; p++) {
         if (*p == '/') return sys_spawn_flags(name, args, flags);
     }
@@ -71,6 +76,8 @@ static int validate(Command* stages, UINT32 count, int background) {
         Command* cmd = &stages[i];
         const char* name = cmd->argv[0];
         if (!*name) return sh_error("sh", 0, SYS_ERR_INVAL);
+        if (!u_strcmp(name, "linux") && (cmd->argc < 2 || !cmd->argv[1][0]))
+            return sh_error("linux", 0, SYS_ERR_INVAL);
         if (!is_builtin(name)) continue;
         if (background || !u_strcmp(name, "exit") ||
             (count > 1 && ((UINT32)cmd->argc > SYS_ARGC_MAX - 2U ||
@@ -125,7 +132,8 @@ int sh_pipeline(Command* stages, UINT32 count) {
         long pid = builtin ? launch_builtin(cmd, flags) : launch(cmd, flags);
         restore(saved);
         if (pid < 0) {
-            sh_error("sh", cmd->argv[0], pid);
+            int index = !u_strcmp(cmd->argv[0], "linux") ? 1 : 0;
+            sh_error("sh", cmd->argv[index], pid);
             status = pid == SYS_ERR_NOENT ? 127 : 126;
             goto failed;
         }

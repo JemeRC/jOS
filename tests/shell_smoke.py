@@ -42,6 +42,10 @@ def check_console(vm):
                b"jOS user shell (/bin/sh)")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
+        command(b"linux", b"invalid argument")
+        command(b"linux /bin/abi-probe", b"\nLinux ABI probe passed\n")
+        command(b"echo $?", b"\n0\n")
+        command(b"linux abi-probe | cat", b"\nLinux ABI probe passed\n")
         command(b"echo hello jOS", b"\nhello jOS\n")
         command(b"sh -c 'cd /bin; pwd'", b"\n/bin\n")
         command(b"sh -c 'cd /missing'", b"not found", b"exit status 1")
@@ -106,12 +110,28 @@ def check_console(vm):
         command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
 
 
-def main(image):
+def main(image, arch="x86_64"):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-no-reboot", "-net", "none", "-snapshot",
         "-drive", f"file={image},format=raw,if=ide,index=0",
     ]
+    if arch in ("aarch64", "riscv64"):
+        arm = arch == "aarch64"
+        stage = "stage2_aa64.elf" if arm else "stage2_riscv64.elf"
+        addr = "0x44000000" if arm else "0x84000000"
+        args = [
+            "qemu-system-" + arch, "-M", "virt", "-m", "2G",
+            "-cpu", "cortex-a53" if arm else "rv64",
+            "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-net", "none", "-no-reboot", "-device", "ramfb",
+            "-kernel", os.path.join(os.path.dirname(image), stage),
+            "-device", f"loader,file={image},addr={addr}",
+        ]
+        if not arm:
+            args += ["-bios", "none"]
+    elif arch != "x86_64":
+        raise ValueError(f"Unknown architecture {arch}")
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
         try:
             check_console(vm)
@@ -125,4 +145,4 @@ def main(image):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

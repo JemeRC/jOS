@@ -22,6 +22,9 @@
 // VBAR_EL1 on AArch64, stvec on RISC-V) while keeping interrupts masked.
 void arch_cpu_init(void);
 
+// Called with interrupts disabled when switching to a new task.
+void arch_set_kernel_stack(UINT64 top);
+
 // Disables maskable hardware interrupts on the current CPU core so critical
 // paths (such as kernel panic output) cannot be preempted or interleaved.
 void arch_disable_interrupts(void);

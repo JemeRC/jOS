@@ -79,3 +79,8 @@ void arch_halt_forever(void) {
         __asm__ __volatile__("wfi");
     }
 }
+
+// The trap path manages the kernel stack directly.
+void arch_set_kernel_stack(UINT64 top) {
+    (void)top;
+}

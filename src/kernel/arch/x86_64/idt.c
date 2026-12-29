@@ -11,6 +11,7 @@
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/irq.h>
+#include <arch/user_abi.h>
 #include <lib/kprintf.h>
 #include <lib/panic.h>
 #include <sched/task.h>
@@ -152,7 +153,16 @@ void idt_init(void) {
 // CR3, control registers, and all general-purpose registers, then halts forever.
 void x86_64_exception_dispatch(InterruptFrame* f) {
     // Software syscall gate (int $0x80): rax=num, rdi/rsi/rdx/r10/r8/r9=args.
-    if (f->vector == 0x80ULL) {
+    if (f->vector == 0x80ULL || f->vector == 0x100ULL) {
+        // Linux i386 int 0x80 is outside the supported 64-bit ABI.
+        if (f->vector == 0x100ULL) {
+            if (f->rip >= ARCH_USER_LIMIT || f->rsp >= ARCH_USER_LIMIT)
+                task_exit_code(139);
+            if (!task_current()->linux_abi) task_exit_code(126);
+        } else if (task_current()->linux_abi) {
+            f->rax = (UINT64)-38L;
+            return;
+        }
         long ret = syscall_dispatch_from_user(f->rax,
                                               f->rdi, f->rsi, f->rdx,
                                               f->r10, f->r8,  f->r9);

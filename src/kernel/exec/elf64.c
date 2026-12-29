@@ -9,6 +9,7 @@
 // ==============================================================================
 
 #include <exec/elf64.h>
+#include <arch/user_abi.h>
 #include <syscall_abi.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
@@ -34,28 +35,12 @@
 
 #define ET_EXEC       2U
 
-#define EM_X86_64     62U
-#define EM_AARCH64    183U
-#define EM_RISCV      243U
-
 #define PT_LOAD       1U
+#define PT_INTERP     3U
 
 #define PF_X          (1U << 0)
 #define PF_W          (1U << 1)
 #define PF_R          (1U << 2)
-
-#if defined(__x86_64__)
-    #define ELF_HOST_MACHINE EM_X86_64
-    #define ELF_USER_VA_LIMIT 0x0000800000000000ULL
-#elif defined(__aarch64__)
-    #define ELF_HOST_MACHINE EM_AARCH64
-    #define ELF_USER_VA_LIMIT 0x0000800000000000ULL
-#elif defined(__riscv) || defined(__riscv__)
-    #define ELF_HOST_MACHINE EM_RISCV
-    #define ELF_USER_VA_LIMIT 0x0000004000000000ULL // Safe for both Sv39 and Sv48
-#else
-    #error "Unsupported CPU architecture for ELF64 loader"
-#endif
 
 typedef struct {
     UINT8  e_ident[16];
@@ -167,7 +152,7 @@ static int validate_ehdr(const Elf64_Ehdr* eh, UINT64 image_size) {
     if (eh->e_type != ET_EXEC || eh->e_version != EV_CURRENT) {
         return ELF_ERR_FORMAT;
     }
-    if (eh->e_machine != ELF_HOST_MACHINE) {
+    if (eh->e_machine != ARCH_ELF_MACHINE) {
         return ELF_ERR_ARCH;
     }
     if (eh->e_ehsize < sizeof(Elf64_Ehdr) ||
@@ -183,7 +168,7 @@ static int validate_ehdr(const Elf64_Ehdr* eh, UINT64 image_size) {
     if (ph_bytes > (image_size - eh->e_phoff)) {
         return ELF_ERR_RANGE;
     }
-    if (eh->e_entry < ELF_USER_VA_MIN || eh->e_entry >= ELF_USER_VA_LIMIT) {
+    if (eh->e_entry < ELF_USER_VA_MIN || eh->e_entry >= ARCH_USER_LIMIT) {
         return ELF_ERR_RANGE;
     }
     return ELF_OK;
@@ -221,7 +206,7 @@ void elf64_init(UINT64 hhdm_offset) {
     g_hhdm_offset = hhdm_offset;
     g_elf_ready   = 1;
     kprintf("[OK] ELF64 loader initialized (emachine=%u, stack=%llu KiB @ 0x%llx)\n",
-            ELF_HOST_MACHINE,
+            ARCH_ELF_MACHINE,
             (unsigned long long)((ELF_USER_STACK_PAGES * PAGE_SIZE) / 1024ULL),
             (unsigned long long)ELF_USER_STACK_TOP);
 }
@@ -276,6 +261,10 @@ int elf64_load_memory(const void* image, UINT64 image_size, Elf64LoadResult* out
         UINT64 ph_off = eh.e_phoff + ((UINT64)i * sizeof(Elf64_Phdr));
         memcpy(&ph, bytes + ph_off, sizeof(ph));
 
+        if (ph.p_type == PT_INTERP) {
+            rc = ELF_ERR_FORMAT;  // No dynamic interpreter yet.
+            goto fail;
+        }
         if (ph.p_type != PT_LOAD) continue;
         if (ph.p_memsz == 0ULL) {
             if (ph.p_filesz != 0ULL) {
@@ -292,8 +281,8 @@ int elf64_load_memory(const void* image, UINT64 image_size, Elf64LoadResult* out
             rc = ELF_ERR_RANGE;
             goto fail;
         }
-        if (ph.p_vaddr < ELF_USER_VA_MIN || ph.p_vaddr >= ELF_USER_VA_LIMIT ||
-            ph.p_memsz > (ELF_USER_VA_LIMIT - ph.p_vaddr)) {
+        if (ph.p_vaddr < ELF_USER_VA_MIN || ph.p_vaddr >= ARCH_USER_LIMIT ||
+            ph.p_memsz > (ARCH_USER_LIMIT - ph.p_vaddr)) {
             rc = ELF_ERR_RANGE;
             goto fail;
         }
@@ -489,7 +478,13 @@ int elf64_spawn_argv(const char* path, const char* name,
     }
 
     // 2. Align down and reserve [argc][argv[0..argc-1]][NULL].
-    UINT64 table_bytes = ((UINT64)argc + 2ULL) * sizeof(UINT64);
+    // Linux starts with an empty envp and a minimal terminated auxv.
+    enum { AT_NULL = 0, AT_PAGESZ = 6, AT_ENTRY = 9 };
+    const UINT64 tail[] = {
+        0, 0, AT_PAGESZ, PAGE_SIZE, AT_ENTRY, loaded.entry, AT_NULL, 0
+    };
+    UINT64 tail_size = (spawn_flags & SYS_SPAWN_LINUX) ? sizeof(tail) : sizeof(UINT64);
+    UINT64 table_bytes = ((UINT64)argc + 1ULL) * sizeof(UINT64) + tail_size;
     sp &= ~15ULL;
     if (sp < stack_base || (sp - stack_base) < table_bytes) {
         vmm_arch_user_destroy(loaded.as_root_phys);
@@ -513,10 +508,9 @@ int elf64_spawn_argv(const char* path, const char* name,
             return rc;
         }
     }
-    UINT64 null_ptr = 0ULL;
     UINT64 null_va  = sp + sizeof(UINT64) * ((UINT64)argc + 1ULL);
     rc = write_user_stack_bytes(loaded.as_root_phys, null_va,
-                                &null_ptr, sizeof(UINT64));
+                                tail, tail_size);
     if (rc != ELF_OK) {
         vmm_arch_user_destroy(loaded.as_root_phys);
         return rc;

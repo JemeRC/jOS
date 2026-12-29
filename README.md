@@ -1,6 +1,23 @@
 # jOS — Just an Operating System
 
-jOS is an educational, bare-metal operating system written in C and assembly. It follows the path from firmware to an interactive shell on x86-64, AArch64 and RV64. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
+jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and incremental Linux binary compatibility. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
+
+## Alpha V.1 preview
+
+We develop common features for all three architectures and isolate CPU-specific behavior under `src/kernel/arch`. The [architecture and ABI guide](docs/architecture.md) describes the design, Linux syscall coverage and release checks.
+
+The first Linux target is a small, static ELF64 program built for the guest CPU. In the jOS user shell, run the embedded [Linux ABI probe](user/abi_probe.S) directly or through a pipe.
+
+```sh
+linux /bin/abi-probe
+linux abi-probe | cat
+```
+
+Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors before writing its message. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
+
+Use `make check-abi` for host translation tests and `make check-architectures` for those tests plus the serial suite on x86-64 BIOS, AArch64 virt and RV64 virt. The latter requires the build tools and QEMU programs for all three targets listed below.
+
+## Native environment
 
 **Alpha V** brings per-process working directories, environment variables, job control, pipelines, file redirection and a dynamic heap to the [user programs](user/). The [jLibC library](jLibC/README.md) provides buffered I/O, allocation, file and process APIs.
 
@@ -27,7 +44,7 @@ jOS:/$
 
 ### Using the shell
 
-The prompt shows the current directory. Each new task inherits a copy of its parent's working directory and environment. `ls` uses the current directory by default. Try these commands in order.
+The prompt shows the current directory. Each native user task inherits a copy of its parent's working directory and environment. `ls` uses the current directory by default. Try these commands in order.
 
 ```text
 mkdir demo; cd demo; pwd
@@ -133,12 +150,12 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
 2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts, timers and scheduler.
 3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. The running system stores files in RAM. Changes disappear on reboot.
-4. The kernel installs the six [embedded programs](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
+4. The kernel installs six native programs and a Linux probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
 5. After initializing input, the boot task starts `/bin/sh` and waits for it. The shell waits for foreground commands and checks background jobs with `SYS_WAIT_NOHANG`. The recovery console uses the boot task's stack, so starting it requires no new task allocation.
 
 ## Developing jLibC
 
-The user build links jLibC into each program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
+The user build links jLibC into each native program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
 
 For the `unistd.h` wrappers, `sys_chdir(path)` returns zero on success. `sys_getcwd(buf, capacity)` writes a NUL-terminated absolute path and returns its length excluding the terminator. A `SYS_PATH_MAX` buffer (256 bytes) fits every valid working directory. A short buffer returns `SYS_ERR_NAMETOOLONG` without changing the destination. Both calls return negative error codes on failure.
 

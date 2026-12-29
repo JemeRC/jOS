@@ -103,6 +103,26 @@ isr_stub_128:
 // 2. COMMON SAVE, C DISPATCH, AND RESTORE PATH
 // ==============================================================================
 
+// SYSCALL supplies RCX=return RIP and R11=user flags but leaves RSP
+// untouched. FMASK keeps interrupts off until the complete frame exists.
+// This scratch slot is consumed before any C call or context switch.
+.section .bss
+.balign 8
+.Luser_sp:
+    .quad 0
+.section .text
+.global x86_syscall_entry
+x86_syscall_entry:
+    movq %rsp, .Luser_sp(%rip)
+    movq x86_syscall_stack(%rip), %rsp
+    pushq $0x1b
+    pushq .Luser_sp(%rip)
+    pushq %r11
+    pushq $0x23
+    pushq %rcx
+    pushq $0
+    pushq $0x100       // Internal marker outside the IDT vector range
+
 isr_common:
     pushq %rax
     pushq %rbx

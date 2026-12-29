@@ -22,6 +22,7 @@ EMBED_USER_BIN ls
 EMBED_USER_BIN cat
 EMBED_USER_BIN sleep
 EMBED_USER_BIN sh
+EMBED_USER_BIN abi_probe
 
 #if defined(__x86_64__)
 .section .note.GNU-stack,"",@progbits

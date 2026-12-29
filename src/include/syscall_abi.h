@@ -76,6 +76,7 @@
 // Optional third arguments to SPAWN and WAIT. Zero preserves Alpha IV behavior.
 #define SYS_SPAWN_BACKGROUND 1U
 #define SYS_SPAWN_PIPELINE   2U   // Part of the foreground shell pipeline
+#define SYS_SPAWN_LINUX      4U   // Explicit Linux 64-bit syscall personality
 #define SYS_WAIT_NOHANG      1U   // WAIT returns zero if the child is still running
 
 #define SYS_ENV_MAX          12U

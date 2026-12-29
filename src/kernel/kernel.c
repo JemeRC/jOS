@@ -1419,6 +1419,7 @@ extern const UINT8 g_sleep_elf_start[];
 extern const UINT8 g_sleep_elf_end[];
 extern const UINT8 g_sh_elf_start[];
 extern const UINT8 g_sh_elf_end[];
+extern const UINT8 g_abi_probe_elf_start[], g_abi_probe_elf_end[];
 
 static int install_user_bin(const char* path, const UINT8* start, const UINT8* end) {
     if ((UINT64)end <= (UINT64)start) return VFS_ERR_INVAL;
@@ -1444,6 +1445,7 @@ static int install_user_bins(void) {
         { "/bin/ls",    g_ls_elf_start,    g_ls_elf_end },
         { "/bin/cat",   g_cat_elf_start,   g_cat_elf_end },
         { "/bin/sleep", g_sleep_elf_start, g_sleep_elf_end },
+        { "/bin/abi-probe", g_abi_probe_elf_start, g_abi_probe_elf_end },
         { "/bin/sh",    g_sh_elf_start,    g_sh_elf_end },
     };
     int rc = vfs_mkdir("/bin");
@@ -1662,7 +1664,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("jOS Kernel Loaded (%s) - Alpha V\n", ARCH_NAME);
+    kprintf("jOS Kernel Loaded (%s) - Alpha V.1 preview\n", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

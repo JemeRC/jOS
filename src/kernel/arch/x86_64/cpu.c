@@ -18,6 +18,28 @@
 // 0. INITIALIZATION AND INTERRUPT MASKING
 // ==============================================================================
 
+extern void x86_syscall_entry(void);
+
+void arch_set_kernel_stack(UINT64 top) {
+    gdt_set_rsp0(top);
+}
+
+static void write_msr(UINT32 reg, UINT64 value) {
+    __asm__ volatile("wrmsr" : : "c"(reg), "a"((UINT32)value),
+                     "d"((UINT32)(value >> 32)) : "memory");
+}
+
+static void syscall_init_cpu(void) {
+    UINT32 lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xc0000080U));
+    write_msr(0xc0000081U, ((UINT64)GDT_KERNEL_CODE << 32) |
+                          ((UINT64)GDT_USER_DATA << 48)); // STAR
+    write_msr(0xc0000082U, (UINT64)x86_syscall_entry);   // LSTAR
+    // Clear TF, IF, DF, IOPL, NT, RF and AC before touching the stack.
+    write_msr(0xc0000084U, 0x57700U);
+    write_msr(0xc0000080U, ((UINT64)hi << 32) | lo | 1U); // EFER.SCE
+}
+
 // Masks hardware interrupts first, then installs our own GDT/TSS before the IDT.
 // Order matters: IDT gates reference GDT_KERNEL_CODE (0x08), and the Double
 // Fault vector (#DF, vector 8) relies on IST1 inside the TSS loaded by gdt_init().
@@ -25,6 +47,7 @@ void arch_cpu_init(void) {
     arch_disable_interrupts();
     gdt_init();
     idt_init();
+    syscall_init_cpu();
 }
 
 // Clears the Interrupt Flag (IF) in RFLAGS to ignore maskable external IRQs.

@@ -9,8 +9,10 @@
 // ==============================================================================
 
 #include <syscall/syscall.h>
+#include <syscall/linux.h>
 
 #include <arch/time.h>
+#include <arch/user_abi.h>
 
 #include <mm/pmm.h>
 #include <mm/vmm.h>
@@ -34,14 +36,6 @@
 _Static_assert(SYS_ERR_PIPE == VFS_ERR_PIPE && SYS_ERR_SPIPE == VFS_ERR_SPIPE &&
                SYS_NODE_PIPE == VFS_NODE_PIPE, "pipe ABI mismatch");
 #define SYS_INT64_MAX   0x7FFFFFFFFFFFFFFFULL
-
-// Conservative lower-half user VA upper bound per architecture.
-// RISC-V uses 256 GiB so the same limit is safe under both Sv39 and Sv48.
-#if defined(__riscv) || defined(__riscv__)
-    #define USER_VA_LIMIT 0x0000004000000000ULL
-#else
-    #define USER_VA_LIMIT 0x0000800000000000ULL
-#endif
 
 // Compile-time guarantees keeping syscall_abi.h aligned with VFS definitions.
 typedef char abi_chk_err_inval [(SYS_ERR_INVAL       == VFS_ERR_INVAL)       ? 1 : -1];
@@ -90,7 +84,7 @@ static int copy_from_user(UINT64 user_addr, void* kdst, UINT64 len, int from_use
         return SYS_OK;
     }
 
-    if (user_addr >= USER_VA_LIMIT || len > (USER_VA_LIMIT - user_addr)) {
+    if (user_addr >= ARCH_USER_LIMIT || len > (ARCH_USER_LIMIT - user_addr)) {
         return SYS_ERR_FAULT;
     }
 
@@ -139,7 +133,7 @@ static int check_or_copy_output(UINT64 user_addr, const void* ksrc, UINT64 len, 
         return SYS_OK;
     }
 
-    if (user_addr >= USER_VA_LIMIT || len > (USER_VA_LIMIT - user_addr)) {
+    if (user_addr >= ARCH_USER_LIMIT || len > (ARCH_USER_LIMIT - user_addr)) {
         return SYS_ERR_FAULT;
     }
 
@@ -194,7 +188,7 @@ static int copy_str_from_user(UINT64 user_addr, char* kdst,
         return SYS_ERR_NAMETOOLONG;
     }
 
-    if (user_addr >= USER_VA_LIMIT) return SYS_ERR_FAULT;
+    if (user_addr >= ARCH_USER_LIMIT) return SYS_ERR_FAULT;
 
     Task*  self    = task_current();
     UINT64 as_root = self ? self->as_root_phys : 0ULL;
@@ -205,7 +199,7 @@ static int copy_str_from_user(UINT64 user_addr, char* kdst,
     const UINT8* h_page      = 0;
 
     for (UINT64 i = 0ULL; i < max_len; i++) {
-        if (i > (USER_VA_LIMIT - 1ULL - user_addr)) {
+        if (i > (ARCH_USER_LIMIT - 1ULL - user_addr)) {
             return SYS_ERR_FAULT;
         }
         UINT64 va      = user_addr + i;
@@ -569,7 +563,7 @@ static long sys_readdir(Task* self, int fd, UINT64 ent_user, int from_user) {
 }
 
 static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from_user) {
-    if (flags & ~(UINT64)(SYS_SPAWN_BACKGROUND | SYS_SPAWN_PIPELINE)) return SYS_ERR_INVAL;
+    if (flags & ~(UINT64)(SYS_SPAWN_BACKGROUND | SYS_SPAWN_PIPELINE | SYS_SPAWN_LINUX)) return SYS_ERR_INVAL;
     char kpath[SYS_PATH_MAX];
     int rc = resolve_path(path_user, kpath, from_user);
     if (rc != SYS_OK) return rc;
@@ -795,11 +789,17 @@ static long syscall_dispatch_internal(UINT64 num,
     }
 }
 
+long syscall_user_operation(UINT64 op, UINT64 a, UINT64 b, UINT64 c) {
+    return syscall_dispatch_internal(op, a, b, c, 0, 0, 0, 1);
+}
+
 long syscall_dispatch_from_user(UINT64 num,
                                 UINT64 a0, UINT64 a1, UINT64 a2,
                                 UINT64 a3, UINT64 a4, UINT64 a5) {
     task_check_interrupt();
-    long result = syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
+    long result = task_current()->linux_abi
+        ? linux_dispatch(num, a0, a1, a2)
+        : syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
     task_check_interrupt();
     return result;
 }

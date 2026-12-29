@@ -121,6 +121,8 @@ help:
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
+	@echo "  make check-abi    - Test both Linux syscall tables on the host"
+	@echo "  make check-architectures - Run host ABI and three QEMU serial suites"
 	@echo "  make check-shell  - Check the user shell and jShell via QEMU serial (Python 3)"
 	@echo "  make run-arm64    - Run Bare-Metal ARM64 in QEMU"
 	@echo "  make run-riscv64  - Run Bare-Metal RISC-V 64 in QEMU"
@@ -137,7 +139,20 @@ help:
 	@echo "  make help         - Display this help menu"
 	@echo "======================================================================"
 
-.PHONY: check-shell
+HOST_CC ?= cc
+.PHONY: check-shell check-architectures check-abi
+check-abi:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=1 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-x64
+	$(BUILD_DIR)/tests/linux-x64
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
+	$(BUILD_DIR)/tests/linux-generic
+
+check-architectures: check-abi bios-64 arm64 riscv64
+	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
+	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+
 check-shell: bios-64
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
@@ -170,6 +185,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/fs/pipe.c \
 	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
 	$(SOURCE_DIR)/kernel/fs/devfs.c \
+	$(SOURCE_DIR)/kernel/syscall/linux.c \
 	$(SOURCE_DIR)/kernel/syscall/syscall.c \
 	$(SOURCE_DIR)/kernel/exec/elf64.c \
 	$(SOURCE_DIR)/kernel/exec/embedded_user.S

@@ -49,6 +49,7 @@ struct Task {
     SysEnvVar       env[SYS_ENV_MAX];
     int             background;         // No access to interactive input
     int             interrupted;        // Delivered only at a user return boundary
+    int             linux_abi;          // Fixed before the first user instruction
     int             pipeline;           // Member of a multi-command pipeline
     int             pipe_wait;          // Interruptible pipe wait, with IRQs masked
     Task*           waiting_child;

@@ -19,9 +19,6 @@
 #include <lib/kprintf.h>
 #include <lib/panic.h>
 #include <mm/vmm_arch.h>
-#if defined(__x86_64__)
-#include <arch/x86_64/gdt.h>
-#endif
 
 static Task            g_tasks[SCHED_MAX_TASKS];
 static Task*           g_current         = 0;
@@ -124,9 +121,7 @@ static void sched_schedule_locked(void) {
     g_total_switches++;
 
     vmm_arch_activate_user(next->as_root_phys);
-    #if defined(__x86_64__)
-        gdt_set_rsp0(next->kstack_top);
-    #endif
+    arch_set_kernel_stack(next->kstack_top);
 
     arch_context_switch(&prev->sp, next->sp);
 }
@@ -541,6 +536,7 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
     t->background   = (spawn_flags & SYS_SPAWN_BACKGROUND) || g_current->background;
+    t->linux_abi    = (spawn_flags & SYS_SPAWN_LINUX) != 0;
     t->pipeline     = (spawn_flags & SYS_SPAWN_PIPELINE) != 0;
     t->as_root_phys = as_root_phys;
     t->user_brk     = SYS_HEAP_BASE;
