@@ -70,22 +70,22 @@ COMPILER_KERNEL_X86_64       = clang
 LINKER_KERNEL_X86_64         = ld.lld
 COMPILER_FLAGS_KERNEL_X86_64 = --target=x86_64-none-elf -g -ffreestanding -mno-red-zone \
                                -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel -fno-pie \
-                               -Wall -I$(INCLUDE_DIR)
+                               -Wall -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 LINKER_FLAGS_KERNEL_X86_64   = -m elf_x86_64 -T $(SOURCE_DIR)/kernel/linker_64.ld
 
 # --- Unified Kernel Toolchain (AArch64 / ARM64 - UEFI & Bare-Metal) ---
 COMPILER_KERNEL_AA64       = clang
 LINKER_KERNEL_AA64         = ld.lld
-COMPILER_FLAGS_KERNEL_AA64 = --target=aarch64-none-elf -g -ffreestanding \
-                             -mgeneral-regs-only -mno-implicit-float \
-                             -Wall -I$(INCLUDE_DIR)
+COMPILER_FLAGS_KERNEL_AA64   = --target=aarch64-none-elf -g -ffreestanding \
+                               -mgeneral-regs-only -mno-implicit-float \
+                               -Wall -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 LINKER_FLAGS_KERNEL_AA64   = -m aarch64elf -T $(SOURCE_DIR)/kernel/linker_aa64.ld
 
 # --- Kernel Toolchain (RISC-V 64 - Bare-Metal) ---
 COMPILER_KERNEL_RISCV64       = clang
 LINKER_KERNEL_RISCV64         = ld.lld
 COMPILER_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf -march=rv64gc -mabi=lp64d -mcmodel=medany \
-                                -g -ffreestanding -Wall -I$(INCLUDE_DIR)
+                                -g -ffreestanding -Wall -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 LINKER_FLAGS_KERNEL_RISCV64   = -m elf64lriscv -T $(SOURCE_DIR)/kernel/linker_riscv64.ld
 
 # ==============================================================================
@@ -101,7 +101,7 @@ ARM_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/AAVMF /usr/share/edk2 -i
 # MAIN USER COMMANDS (PHONY TARGETS)
 # ==============================================================================
 .PHONY: all efi efi-aa64 bios-64 arm64 riscv64 clean help \
-        run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 \
+        run-all run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 \
         debug-efi debug-efi-aa64 debug-bios-64 debug-arm64 debug-riscv64 BUILD_DIR_Setup
 
 help:
@@ -117,6 +117,7 @@ help:
 	@echo "  make riscv64      - Build Bare-Metal RISC-V 64 disk image"
 	@echo ""
 	@echo "Emulation / Execution Targets (QEMU):"
+	@echo "  make run-all	   - Run all bootloader and kernel targets"
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
@@ -136,36 +137,114 @@ help:
 	@echo "======================================================================"
 
 all: efi efi-aa64 bios-64 arm64 riscv64
+run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
 
 # ==============================================================================
 # KERNEL BUILD RULES (UNIFIED PER ARCHITECTURE)
 # ==============================================================================
 
-# --- x86_64 Kernel (shared by UEFI & BIOS x86_64) ---
-$(BUILD_DIR)/kernel_x86_64.o: $(SOURCE_DIR)/kernel/kernel.c
+# --- Kernel Source Lists ---
+KERNEL_COMMON_SRCS = \
+	$(SOURCE_DIR)/kernel/kernel.c \
+	$(SOURCE_DIR)/kernel/drivers/fb.c \
+	$(SOURCE_DIR)/kernel/drivers/serial.c \
+	$(SOURCE_DIR)/kernel/lib/string.c \
+	$(SOURCE_DIR)/kernel/lib/console.c \
+	$(SOURCE_DIR)/kernel/lib/kprintf.c \
+	$(SOURCE_DIR)/kernel/lib/panic.c \
+	$(SOURCE_DIR)/kernel/mm/pmm.c \
+	$(SOURCE_DIR)/kernel/mm/vmm.c \
+	$(SOURCE_DIR)/kernel/mm/kheap.c \
+	$(SOURCE_DIR)/kernel/arch/irq.c \
+	$(SOURCE_DIR)/kernel/arch/time.c \
+	$(SOURCE_DIR)/kernel/sched/task.c \
+	$(SOURCE_DIR)/kernel/sync/sync.c \
+	$(SOURCE_DIR)/kernel/drivers/input.c \
+	$(SOURCE_DIR)/kernel/shell/jShell.c \
+	$(SOURCE_DIR)/kernel/fs/vfs.c \
+	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
+	$(SOURCE_DIR)/kernel/fs/devfs.c \
+	$(SOURCE_DIR)/kernel/syscall/syscall.c \
+	$(SOURCE_DIR)/kernel/exec/elf64.c \
+	$(SOURCE_DIR)/kernel/exec/embedded_user.S
+
+KERNEL_ARCH_SRCS_X86_64 = \
+	$(SOURCE_DIR)/kernel/arch/x86_64/gdt.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/idt.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/isr.S \
+	$(SOURCE_DIR)/kernel/arch/x86_64/timer_x86_64.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/input_x86_64.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/vmm_x86_64.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/cpu.c \
+	$(SOURCE_DIR)/kernel/arch/x86_64/switch.S
+
+KERNEL_ARCH_SRCS_AA64 = \
+	$(SOURCE_DIR)/kernel/arch/aarch64/vectors.S \
+	$(SOURCE_DIR)/kernel/arch/aarch64/exceptions.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/gicv2.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/timer_aarch64.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/input_aarch64.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/vmm_aarch64.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/cpu.c \
+	$(SOURCE_DIR)/kernel/arch/aarch64/switch.S
+
+KERNEL_ARCH_SRCS_RISCV64 = \
+	$(SOURCE_DIR)/kernel/arch/riscv64/trap_entry.S \
+	$(SOURCE_DIR)/kernel/arch/riscv64/trap.c \
+	$(SOURCE_DIR)/kernel/arch/riscv64/timer_riscv64.c \
+	$(SOURCE_DIR)/kernel/arch/riscv64/input_riscv64.c \
+	$(SOURCE_DIR)/kernel/arch/riscv64/vmm_riscv64.c \
+	$(SOURCE_DIR)/kernel/arch/riscv64/cpu.c \
+	$(SOURCE_DIR)/kernel/arch/riscv64/switch.S
+
+ASM_FLAGS_KERNEL_X86_64  = --target=x86_64-none-elf -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
+ASM_FLAGS_KERNEL_AA64    = --target=aarch64-none-elf -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
+ASM_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf -march=rv64gc -mabi=lp64d -mcmodel=medany -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
+
+KERNEL_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_x86_64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_x86_64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_X86_64)))
+KERNEL_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_aa64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_aa64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_AA64)))
+KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_riscv64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_riscv64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_RISCV64)))
+
+# --- x86_64 ---
+$(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.c
+	@mkdir -p $(dir $@)
 	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -c $< -o $@
 
-$(BUILD_DIR)/KRNL64.ELF: $(BUILD_DIR)/kernel_x86_64.o
+$(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER_KERNEL_X86_64) $(ASM_FLAGS_KERNEL_X86_64) -c $< -o $@
+
+$(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64)
 	@$(LINKER_KERNEL_X86_64) $(LINKER_FLAGS_KERNEL_X86_64) -o $@ $^
 
-# --- AArch64 Kernel (shared by UEFI & Bare-Metal ARM64) ---
-$(BUILD_DIR)/kernel_aa64.o: $(SOURCE_DIR)/kernel/kernel.c
+# --- AArch64 ---
+$(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.c
+	@mkdir -p $(dir $@)
 	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -c $< -o $@
 
-$(BUILD_DIR)/KRNL64_AA64.ELF: $(BUILD_DIR)/kernel_aa64.o
+$(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER_KERNEL_AA64) $(ASM_FLAGS_KERNEL_AA64) -c $< -o $@
+
+$(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64)
 	@$(LINKER_KERNEL_AA64) $(LINKER_FLAGS_KERNEL_AA64) -o $@ $^
 
-# --- RISC-V 64 Kernel (Bare-Metal RISC-V 64) ---
-$(BUILD_DIR)/kernel_riscv64.o: $(SOURCE_DIR)/kernel/kernel.c
+# --- RISC-V 64 ---
+$(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.c
+	@mkdir -p $(dir $@)
 	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -c $< -o $@
 
-$(BUILD_DIR)/KRNL64_RISCV64.ELF: $(BUILD_DIR)/kernel_riscv64.o
+$(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER_KERNEL_RISCV64) $(ASM_FLAGS_KERNEL_RISCV64) -c $< -o $@
+
+$(BUILD_DIR)/KRNL64_RISCV64.ELF: $(KERNEL_OBJS_RISCV64)
 	@$(LINKER_KERNEL_RISCV64) $(LINKER_FLAGS_KERNEL_RISCV64) -o $@ $^
 
 # ==============================================================================
 # UEFI BUILD & RUN RULES (x86_64)
 # ==============================================================================
-efi: BUILD_DIR_Setup $(BUILD_DIR)/disk_efi.img
+efi: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_efi.img
 	@echo "> jOS UEFI (x86_64) Build Complete!"
 
 $(BUILD_DIR)/efi_main_x64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
@@ -196,7 +275,7 @@ debug-efi: efi
 # ==============================================================================
 # UEFI BUILD & RUN RULES (AArch64)
 # ==============================================================================
-efi-aa64: BUILD_DIR_Setup $(BUILD_DIR)/disk_efi_aa64.img
+efi-aa64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_efi_aa64.img
 	@echo "> jOS UEFI (AArch64) Build Complete!"
 
 $(BUILD_DIR)/efi_main_aa64.obj: $(SOURCE_DIR)/boot/efi/efi_main.c
@@ -228,7 +307,7 @@ debug-efi-aa64: efi-aa64
 # ==============================================================================
 # BARE-METAL ARM64 BUILD & RUN RULES
 # ==============================================================================
-arm64: BUILD_DIR_Setup $(BUILD_DIR)/disk_arm64.img
+arm64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_arm64.img
 	@echo "> jOS Bare-Metal ARM64 Build Complete!"
 
 $(BUILD_DIR)/stage1_aa64.o: $(SOURCE_DIR)/boot/arm64/stage1.s
@@ -269,7 +348,7 @@ debug-arm64: arm64
 # ==============================================================================
 # BARE-METAL RISC-V 64 BUILD & RUN RULES
 # ==============================================================================
-riscv64: BUILD_DIR_Setup $(BUILD_DIR)/disk_riscv64.img
+riscv64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_riscv64.img
 	@echo "> jOS Bare-Metal RISC-V 64 Build Complete!"
 
 $(BUILD_DIR)/stage1_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage1.s
@@ -312,7 +391,7 @@ debug-riscv64: riscv64
 # ==============================================================================
 # BIOS 64-BIT BUILD & RUN RULES
 # ==============================================================================
-bios-64: BUILD_DIR_Setup $(BUILD_DIR)/disk_bios_64.img
+bios-64: BUILD_DIR_Setup BUILD_USER_Setup $(BUILD_DIR)/disk_bios_64.img
 	@echo "> jOS BIOS x86_64 Build Complete!"
 
 $(BUILD_DIR)/stage1.bin: $(SOURCE_DIR)/boot/bios/stage1.asm
@@ -344,6 +423,9 @@ debug-bios-64: bios-64
 # ==============================================================================
 BUILD_DIR_Setup:
 	@mkdir -p $(BUILD_DIR)
+
+BUILD_USER_Setup:
+	@make -C user
 
 clean:
 	@rm -rf $(BUILD_DIR)

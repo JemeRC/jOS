@@ -1,0 +1,154 @@
+// File: ./src/kernel/fs/devfs.c
+// ==============================================================================
+// jOS Device Filesystem (devfs) Implementation
+// Target:      Architecture-agnostic (Kernel)
+// Description: Provides static /dev/null, /dev/zero, and /dev/console nodes.
+//              Console reads block on drivers/input.h until at least 1 byte
+//              arrives, then drain any queued bytes without blocking.
+// ==============================================================================
+
+#include <fs/devfs.h>
+#include <drivers/input.h>
+#include <lib/console.h>
+
+#define DEVFS_INO_ROOT    100000ULL
+#define DEVFS_INO_NULL    100001ULL
+#define DEVFS_INO_ZERO    100002ULL
+#define DEVFS_INO_CONSOLE 100003ULL
+
+static VfsNode g_dev_root;
+static VfsNode g_dev_null;
+static VfsNode g_dev_zero;
+static VfsNode g_dev_console;
+static int     g_devfs_ready = 0;
+
+static int devfs_str_eq(const char* a, const char* b) {
+    while (*a != '\0' && *b != '\0') {
+        if (*a != *b) return 0;
+        a++;
+        b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+static void devfs_str_copy(char* dst, const char* src) {
+    UINT64 i = 0ULL;
+    while (src[i] != '\0' && i < VFS_NAME_MAX) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void devfs_release_noop(VfsNode* node) {
+    (void)node;
+}
+
+static long dev_null_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len) {
+    (void)node; (void)offset; (void)buf; (void)len;
+    return 0L;
+}
+
+static long dev_null_write(VfsNode* node, UINT64 offset, const void* buf, UINT64 len) {
+    (void)node; (void)offset; (void)buf;
+    return (long)len;
+}
+
+static long dev_zero_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len) {
+    (void)node; (void)offset;
+    UINT8* p = (UINT8*)buf;
+    for (UINT64 i = 0ULL; i < len; i++) {
+        p[i] = 0U;
+    }
+    return (long)len;
+}
+
+static long dev_console_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len) {
+    (void)node; (void)offset;
+    if (len == 0ULL) return 0L;
+
+    UINT8* p = (UINT8*)buf;
+    p[0] = (UINT8)input_getc();
+    UINT64 got = 1ULL;
+
+    while (got < len) {
+        char ch = 0;
+        if (!input_try_getc(&ch)) break;
+        p[got++] = (UINT8)ch;
+    }
+    return (long)got;
+}
+
+static long dev_console_write(VfsNode* node, UINT64 offset, const void* buf, UINT64 len) {
+    (void)node; (void)offset;
+    const char* p = (const char*)buf;
+    for (UINT64 i = 0ULL; i < len; i++) {
+        console_putc(p[i]);
+    }
+    return (long)len;
+}
+
+static int devfs_lookup(VfsNode* dir, const char* name, VfsNode** out) {
+    (void)dir;
+    VfsNode* target = 0;
+    if (devfs_str_eq(name, "null"))         target = &g_dev_null;
+    else if (devfs_str_eq(name, "zero"))    target = &g_dev_zero;
+    else if (devfs_str_eq(name, "console")) target = &g_dev_console;
+
+    if (!target) return VFS_ERR_NOENT;
+    vfs_node_ref(target);
+    *out = target;
+    return VFS_OK;
+}
+
+static int devfs_readdir(VfsNode* dir, UINT64 index, VfsDirent* out) {
+    (void)dir;
+    const char* name = 0;
+    UINT64      ino  = 0ULL;
+
+    if (index == 0ULL)      { name = "null";    ino = DEVFS_INO_NULL; }
+    else if (index == 1ULL) { name = "zero";    ino = DEVFS_INO_ZERO; }
+    else if (index == 2ULL) { name = "console"; ino = DEVFS_INO_CONSOLE; }
+    else                    { return 0; }
+
+    out->ino  = ino;
+    out->type = VFS_NODE_DEV;
+    out->size = 0ULL;
+    devfs_str_copy(out->name, name);
+    return 1;
+}
+
+static const VfsOps g_dev_root_ops = {
+    .lookup  = devfs_lookup,
+    .readdir = devfs_readdir,
+    .release = devfs_release_noop
+};
+
+static const VfsOps g_dev_null_ops = {
+    .read    = dev_null_read,
+    .write   = dev_null_write,
+    .release = devfs_release_noop
+};
+
+static const VfsOps g_dev_zero_ops = {
+    .read    = dev_zero_read,
+    .write   = dev_null_write,
+    .release = devfs_release_noop
+};
+
+static const VfsOps g_dev_console_ops = {
+    .read    = dev_console_read,
+    .write   = dev_console_write,
+    .release = devfs_release_noop
+};
+
+VfsNode* devfs_create_root(void) {
+    if (!g_devfs_ready) {
+        vfs_node_init(&g_dev_root,    DEVFS_INO_ROOT,    VFS_NODE_DIR, 0755U, &g_dev_root_ops,    0);
+        vfs_node_init(&g_dev_null,    DEVFS_INO_NULL,    VFS_NODE_DEV, 0666U, &g_dev_null_ops,    0);
+        vfs_node_init(&g_dev_zero,    DEVFS_INO_ZERO,    VFS_NODE_DEV, 0666U, &g_dev_zero_ops,    0);
+        vfs_node_init(&g_dev_console, DEVFS_INO_CONSOLE, VFS_NODE_DEV, 0666U, &g_dev_console_ops, 0);
+        g_devfs_ready = 1;
+    }
+    return &g_dev_root;
+}

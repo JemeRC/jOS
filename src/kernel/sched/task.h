@@ -1,0 +1,132 @@
+// File: ./src/kernel/sched/task.h
+// ==============================================================================
+// jOS Portable Kernel Task, WaitQueue & Scheduler Header
+// Target:      Architecture-agnostic (Kernel, single-core cooperative/preemptive)
+// Description: Declares fixed-slot kernel threads (TCBs), round-robin scheduling,
+//              TASK_BLOCKED wait queues, event-driven join/reap lifecycle,
+//              non-busy sleep, deferred preemption hooks, and per-task VFS
+//              file descriptor tables.
+// ==============================================================================
+
+#ifndef SCHED_TASK_H
+#define SCHED_TASK_H
+
+#include <bootinfo.h>
+
+#define SCHED_MAX_TASKS          32U
+#define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
+#define SCHED_DEFAULT_QUANTUM    2U   // 2 ticks = 20 ms at 100 Hz
+#define TASK_MAX_FDS             16U
+
+typedef enum {
+    TASK_UNUSED = 0,
+    TASK_READY,
+    TASK_RUNNING,
+    TASK_SLEEPING,
+    TASK_BLOCKED,
+    TASK_DEAD
+} TaskState;
+
+typedef void (*TaskEntry)(void* arg);
+
+typedef struct Task Task;
+struct VfsFile;
+
+// Intrusive FIFO queue of TASK_BLOCKED threads (zero dynamic allocation).
+typedef struct WaitQueue {
+    Task* head;
+    Task* tail;
+} WaitQueue;
+
+struct Task {
+    UINT32          id;
+    int             used;
+    TaskState       state;
+    const char*     name;
+
+    UINT64          sp;                 // Saved SP for arch_context_switch()
+    UINT8*          stack_base;         // Heap-allocated base (NULL for boot task)
+    UINT64          stack_size;
+    UINT64          kstack_top;         // Top of kernel stack (for Ring3/EL0/U-mode traps)
+
+    UINT64          as_root_phys;       // Isolated user page-table root (0 = kernel)
+    UINT64          user_entry;         // Initial Ring 3 / EL0 / U-mode PC
+    UINT64          user_sp;            // Initial Ring 3 / EL0 / U-mode SP
+
+    TaskEntry       entry;
+    void*           arg;
+
+    UINT64          wake_ms;            // Target monotonic time for TASK_SLEEPING
+    UINT32          quantum_left;       // Remaining ticks before preemptive yield
+    UINT64          switches;           // Diagnostic count of times scheduled in
+    int             exit_code;          // Status passed to task_exit_code()
+
+    struct VfsFile* fds[TASK_MAX_FDS];  // Per-task open VFS file descriptor table
+
+    Task*           wait_next;          // Next blocked task in WaitQueue FIFO
+    WaitQueue*      waiting_on;         // Queue this task is blocked on (NULL if unqueued)
+    WaitQueue       join_waiters;       // Tasks blocked in task_join() for this task
+    UINT32          joiner_count;       // Prevents reaping while joiners hold a reference
+};
+
+// ---- Scheduler lifecycle ----
+void   sched_init(void);
+int    sched_is_ready(void);
+
+int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
+int    task_create_user(const char* name, UINT64 as_root_phys,
+                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size);
+
+extern void arch_enter_user_mode(UINT64 entry, UINT64 user_sp, UINT64 kstack_top);
+
+void   task_yield(void);
+void   task_sleep_ms(UINT64 ms);
+__attribute__((noreturn)) void task_exit(void);
+__attribute__((noreturn)) void task_exit_code(int code);
+
+// Blocks (TASK_BLOCKED) until task 'tid' reaches TASK_DEAD, then reaps it once
+// the last joiner finishes. Returns 1 on success, 0 if tid is invalid.
+int    task_join(int tid);
+int    task_join_code(int tid, int* out_code);
+void   task_reap_dead(void);
+
+void   sched_set_preempt(int enabled);
+void   sched_set_quantum(UINT32 ticks);
+void   sched_on_tick(void);
+void   sched_preempt_if_needed(void);
+
+Task*  task_current(void);
+UINT64 task_get_kstack_top(const Task* t);
+UINT64 sched_get_total_switches(void);
+void   sched_dump_tasks(void);
+
+// ---- Per-task VFS file descriptor helpers ----
+int             task_fd_init_stdio(Task* t);
+int             task_fd_install(Task* t, struct VfsFile* file);
+struct VfsFile* task_fd_get(Task* t, int fd);
+int             task_fd_close(Task* t, int fd);
+void            task_fd_close_all(Task* t);
+
+// ---- WaitQueue primitives (intrusive FIFO, zero allocation) ----
+void   wq_init(WaitQueue* wq);
+int    wq_is_empty(const WaitQueue* wq);
+
+// Caller MUST hold interrupts disabled (arch_irq_save()) and re-check the wait
+// condition in a loop around wq_wait_locked() to prevent lost wakeups.
+void   wq_wait_locked(WaitQueue* wq);
+
+// Wakes the head waiter (returns it, or NULL if empty). Caller holds IRQ mask.
+Task*  wq_wake_one_locked(WaitQueue* wq);
+
+// Wakes all queued waiters and returns the count woken. Caller holds IRQ mask.
+UINT32 wq_wake_all_locked(WaitQueue* wq);
+
+// IRQ-safe wrappers suitable for waking tasks directly from hardware IRQs.
+Task*  wq_wake_one(WaitQueue* wq);
+UINT32 wq_wake_all(WaitQueue* wq);
+
+// ---- Architecture hooks (implemented in arch/*/switch.S) ----
+void   arch_context_switch(UINT64* old_sp, UINT64 new_sp);
+UINT64 arch_task_stack_init(UINT64 stack_top, void (*trampoline)(void));
+
+#endif

@@ -1,61 +1,81 @@
 /* File: ./src/kernel/linker_64.ld */
-/* ============================================================================== */
-/* jOS Kernel Linker Script                                                       */
-/* Target:  x86_64 Architecture (ELF64)                                           */
-/* Description: Defines the higher-half virtual layout and physical LMA mapping   */
-/*              for the 64-bit kernel (VMA 0xFFFFFFFF80200000 -> LMA 0x200000).   */
-/* ============================================================================== */
+/* ==============================================================================
+ * jOS x86_64 Kernel Linker Script
+ * Target:      x86_64 (ELF64, Higher-Half -mcmodel=kernel)
+ * Description: Maps virtual addresses (VMA) in the top -2 GiB higher-half
+ *              range down to physical load addresses (LMA) starting at 2 MiB
+ *              (0x00200000). Aligns .text, .rodata, and .data/.bss strictly to
+ *              4 KiB page boundaries so vmm.c can apply RX / RO+NX / RW+NX.
+ * ============================================================================== */
 
-/* ============================================================================== */
-/* 1. ENTRY POINT & FORMAT                                                        */
-/* ============================================================================== */
-
-/* Specifies the main entry point of the kernel. The bootloader jumps here. */
+/* Entry symbol executed by the bootloader after jumping into the kernel. */
 ENTRY(_start)
 
-/* Explicitly enforces a 64-bit ELF output, avoiding host compiler mismatches. */
+/* Output ELF binary format and target machine architecture. */
 OUTPUT_FORMAT(elf64-x86-64)
 OUTPUT_ARCH(i386:x86-64)
 
-/* ============================================================================== */
-/* 2. MEMORY LAYOUT                                                               */
-/* ============================================================================== */
-
+/* Constant VMA - LMA delta: 0xFFFFFFFF80200000 - 0xFFFFFFFF80000000 = 0x200000. */
 KERNEL_VIRT_OFFSET = 0xFFFFFFFF80000000;
 
 SECTIONS
 {
-    /* Sets the starting higher-half virtual address (physical 2 MB mark). */
+    /* ==========================================================================
+     * 0. KERNEL BASE ADDRESS
+     * ==========================================================================
+     * Higher-half virtual address (physical 2 MiB mark, safely above the legacy
+     * 1 MiB x86 BIOS/VGA/real-mode region). */
     . = 0xFFFFFFFF80200000;
-    __kernel_start = .;
+    _kernel_start = .;
 
-    /* Executable code section. Aligned to a standard 4KB page boundary. */
+    /* ==========================================================================
+     * 1. EXECUTABLE CODE (.text : Read + Execute)
+     * ==========================================================================
+     * KEEP(*(.text.prologue)) pins _start() at the exact start of the image
+     * (matching KernelPhysicalBase) and prevents garbage collection. */
     . = ALIGN(0x1000);
+    _text_start = .;
     .text : AT(ADDR(.text) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
-        *(.text.prologue)
+        KEEP(*(.text.prologue))
         *(.text)
         *(.text.*)
     }
-
-    /* Read-only data section. */
     . = ALIGN(0x1000);
+    _text_end = .;
+
+    /* ==========================================================================
+     * 2. READ-ONLY DATA (.rodata : Read-Only + NX)
+     * ==========================================================================
+     * Separated onto its own 4 KiB page(s) so writes to constants or strings
+     * trigger a Page Fault instead of silently corrupting kernel memory. */
+    _rodata_start = .;
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         *(.rodata)
         *(.rodata.*)
+        *(.srodata)
+        *(.srodata.*)
     }
-
-    /* Initialized read/write data section. */
     . = ALIGN(0x1000);
+    _rodata_end = .;
+
+    /* ==========================================================================
+     * 3. WRITABLE DATA & BSS (.data + .bss : Read + Write + NX)
+     * ==========================================================================
+     * Initialized globals (plus GOT if emitted) followed by zero-initialized
+     * static storage. Both share RW+NX permissions inside [_data_start, _data_end). */
+    _data_start = .;
     .data : AT(ADDR(.data) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
         *(.data)
         *(.data.*)
+        *(.sdata)
+        *(.sdata.*)
+        *(.got)
+        *(.got.*)
     }
 
-    /* Uninitialized read/write data section. */
-    /* The bootloader or kernel initialization must zero this memory before use. */
     . = ALIGN(0x1000);
     .bss : AT(ADDR(.bss) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
@@ -63,19 +83,22 @@ SECTIONS
         *(COMMON)
         *(.bss)
         *(.bss.*)
+        *(.sbss)
+        *(.sbss.*)
         . = ALIGN(8);
         __bss_end = .;
     }
 
-    /* Page-aligned end marker of the kernel image in virtual memory. */
+    /* Final 4 KiB page boundary covering the end of writable data and the kernel. */
     . = ALIGN(0x1000);
-    _end = .;
+    _data_end = .;
+    _kernel_end = .;
 
-/* ============================================================================== */
-/* 3. DISCARDED METADATA                                                          */
-/* ============================================================================== */
-
-    /* Removes compiler-generated metadata unnecessary for a bare-metal kernel. */
+    /* ==========================================================================
+     * 4. DISCARDED METADATA
+     * ==========================================================================
+     * Strip C++ unwind tables, build-ID notes, and compiler comment strings
+     * that serve no purpose in a freestanding kernel image. */
     /DISCARD/ :
     {
         *(.eh_frame)

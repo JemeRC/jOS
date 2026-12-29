@@ -771,6 +771,12 @@ static void SwitchToHigherHalfRV64(UINT64 satp, UINT64 entry_point,
         "csrw mideleg, t6\n\t"
         // Permit S-mode reads of cycle, time, and instret CSRs
         "csrwi mcounteren, 7\n\t"
+        // Enable Sstc (menvcfg.STCE = bit 63) so S-mode can program stimecmp
+        // directly and receive Supervisor Timer Interrupts (scause = IRQ | 5)
+        // without needing an M-mode CLINT trap trampoline.
+        "li t6, 1\n\t"
+        "slli t6, t6, 63\n\t"
+        "csrs 0x30A, t6\n\t"
         // mstatus: clear SIE/MIE/SPIE/MPIE/SPP/MPP/MPRV/SUM/MXR, set MPP=S (01) and FS=11
         "li t6, 0xE19AA\n\t"
         "csrc mstatus, t6\n\t"

@@ -1,0 +1,88 @@
+// File: ./src/kernel/arch/x86_64/cpu.c
+// ==============================================================================
+// jOS x86_64 CPU Control Implementation
+// Target:      x86_64 (Ring 0 Long-Mode Kernel)
+// Description: Implements the generic arch/cpu.h control hooks using privileged
+//              x86_64 instructions (CLI/STI interrupt masking, RFLAGS.IF
+//              save/restore, and HLT idle).
+//              Note: arch_switch_stack_and_call() is implemented in isr.S
+//              because switching RSP safely requires pure assembly.
+// ==============================================================================
+
+#include <arch/cpu.h>
+#include <arch/x86_64/gdt.h>
+#include <arch/x86_64/idt.h>
+
+
+// ==============================================================================
+// 0. INITIALIZATION AND INTERRUPT MASKING
+// ==============================================================================
+
+// Masks hardware interrupts first, then installs our own GDT/TSS before the IDT.
+// Order matters: IDT gates reference GDT_KERNEL_CODE (0x08), and the Double
+// Fault vector (#DF, vector 8) relies on IST1 inside the TSS loaded by gdt_init().
+void arch_cpu_init(void) {
+    arch_disable_interrupts();
+    gdt_init();
+    idt_init();
+}
+
+// Clears the Interrupt Flag (IF) in RFLAGS to ignore maskable external IRQs.
+// Non-maskable interrupts (NMI) and synchronous CPU exceptions still fire.
+// The "memory" clobber prevents reordering memory ops across this boundary.
+void arch_disable_interrupts(void) {
+    __asm__ __volatile__("cli" : : : "memory");
+}
+
+// Sets the Interrupt Flag (IF) in RFLAGS to accept maskable external IRQs.
+// Note: STI takes effect after the instruction immediately following it.
+void arch_enable_interrupts(void) {
+    __asm__ __volatile__("sti" : : : "memory");
+}
+
+// Saves RFLAGS on the stack, pops it into a GPR, and clears IF atomically
+// relative to local execution so critical sections can nest safely.
+// Requires kernel builds to disable the System V red zone (-mno-red-zone).
+UINT64 arch_irq_save(void) {
+    UINT64 flags;
+    __asm__ __volatile__(
+        "pushfq\n\t"
+        "popq %0\n\t"
+        "cli"
+        : "=r"(flags)
+        :
+        : "memory"
+    );
+    return flags;
+}
+
+// Restores only RFLAGS.IF (bit 9) rather than rewriting all flags via popfq,
+// avoiding accidental changes to unrelated state bits (DF, AC, IOPL, etc.).
+void arch_irq_restore(UINT64 flags) {
+    if (flags & (1ULL << 9)) {
+        __asm__ __volatile__("sti" : : : "memory");
+    } else {
+        __asm__ __volatile__("cli" : : : "memory");
+    }
+}
+
+
+// ==============================================================================
+// 1. IDLE WAIT AND PERMANENT HALT
+// ==============================================================================
+
+// Puts the core in a low-power halt state until the next unmasked interrupt
+// (or NMI/reset) arrives. The "memory" clobber stops caching reads across wake.
+void arch_wait_for_interrupt(void) {
+    __asm__ __volatile__("hlt" : : : "memory");
+}
+
+// Disables maskable interrupts and halts the core via HLT. The surrounding
+// while(1) guarantees we stay parked even if an NMI wakes the processor up.
+__attribute__((noreturn))
+void arch_halt_forever(void) {
+    arch_disable_interrupts();
+    while (1) {
+        __asm__ __volatile__("hlt");
+    }
+}

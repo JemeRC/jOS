@@ -1,0 +1,32 @@
+// File: ./user/crt0.S
+.section .text.entry
+.global _start
+_start:
+#if defined(__x86_64__)
+    movq (%rsp), %rdi        // argc
+    leaq 8(%rsp), %rsi       // argv
+    andq $-16, %rsp
+    call main
+    movq %rax, %rdi
+    xorq %rax, %rax          // SYS_EXIT = 0
+    int  $0x80
+1:  jmp  1b
+#elif defined(__aarch64__)
+    ldr  x0, [sp, #0]        // argc
+    add  x1, sp, #8          // argv
+    bl   main
+    mov  x8, #0              // SYS_EXIT = 0
+    svc  #0
+1:  b    1b
+#elif defined(__riscv) || defined(__riscv__)
+    ld   a0, 0(sp)           // argc
+    addi a1, sp, 8           // argv
+    call main
+    li   a7, 0               // SYS_EXIT = 0
+    ecall
+1:  j    1b
+#endif
+
+#if defined(__x86_64__)
+.section .note.GNU-stack,"",@progbits
+#endif
