@@ -13,6 +13,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <internal/syscalls.h>
+#include <internal/errno_internal.h>
+
 // ==============================================================================
 // 0. STATIC STREAM POOL & STANDARD STREAMS
 // ==============================================================================
@@ -462,11 +465,15 @@ int remove(const char* pathname) {
 }
 
 int rename(const char* oldpath, const char* newpath) {
-    // Awaits kernel SYS_RENAME support.
-    (void)oldpath;
-    (void)newpath;
-    errno = ENOSYS;
-    return -1;
+    if (oldpath == NULL || newpath == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    long ret = sys_rename(oldpath, newpath);
+    if (ret < 0L) {
+        return (int)__jlibc_fail(ret);
+    }
+    return 0;
 }
 
 char* tmpnam(char* s) {

@@ -12,7 +12,9 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
+#include <internal/syscalls.h>
 
 // ==============================================================================
 // 0. ATEXIT HANDLER TABLE
@@ -75,8 +77,18 @@ JOS_JLIBC_NORETURN void exit(int status) {
 }
 
 char* getenv(const char* name) {
-    // Awaits per-process environment block support.
-    (void)name;
+    if (name == NULL || name[0] == '\0') {
+        return NULL;
+    }
+    static SysEnvVar entry;
+    for (UINT32 i = 0U; i < SYS_ENV_MAX; i++) {
+        if (sys_env_get(i, &entry) < 0L) {
+            return NULL;
+        }
+        if (entry.name[0] != '\0' && strcmp(entry.name, name) == 0) {
+            return entry.value;
+        }
+    }
     return NULL;
 }
 

@@ -74,9 +74,19 @@ int unlink(const char* pathname) {
 }
 
 int rmdir(const char* pathname) {
-    // Delegates to SYS_UNLINK (relies on kernel VFS returning ENOTEMPTY for
-    // non-empty directories). Add explicit directory check once SYS_STAT is
-    // wired if strict ENOTDIR rejection on regular files is required.
+    if (pathname == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    SysStat st;
+    long rc = sys_stat(pathname, &st);
+    if (rc < 0L) {
+        return (int)__jlibc_fail(rc);
+    }
+    if (st.type != SYS_NODE_DIR) {
+        errno = ENOTDIR;
+        return -1;
+    }
     return unlink(pathname);
 }
 
@@ -150,61 +160,44 @@ int access(const char* pathname, int mode) {
         errno = EINVAL;
         return -1;
     }
-
-    int open_flags = O_RDONLY;
-    if ((mode & R_OK) && (mode & W_OK)) {
-        open_flags = O_RDWR;
-    } else if (mode & W_OK) {
-        open_flags = O_WRONLY;
+    SysStat st;
+    long rc = sys_stat(pathname, &st);
+    if (rc < 0L) {
+        return (int)__jlibc_fail(rc);
     }
-
-    // Provisional check via open() (never O_CREAT/O_TRUNC) until wired to
-    // SYS_STAT / SYS_ACCESS; execute permission bits are not tracked yet.
-    int saved_errno = errno;
-    int fd = open(pathname, open_flags);
-    if (fd >= 0) {
-        (void)close(fd);
-        errno = saved_errno;
-        return 0;
-    }
-
-    int err = errno;
-    if (mode == F_OK && (err == EISDIR || err == EACCES)) {
-        errno = saved_errno;
-        return 0;
-    }
-    errno = err;
-    return -1;
+    return 0;
 }
-
 
 // ==============================================================================
 // 2. WORKING DIRECTORY
 // ==============================================================================
 
 char* getcwd(char* buf, size_t size) {
-    // Awaits per-task cwd and SYS_GETCWD in kernel; always reports "/".
     if (buf == NULL || size == 0U) {
         errno = EINVAL;
         return NULL;
     }
-    if (size < 2U) {
-        errno = ERANGE;
+    long rc = sys_getcwd(buf, (UINT64)size);
+    if (rc < 0L) {
+        // SYS_GETCWD reports a short destination buffer with SYS_ERR_NAMETOOLONG;
+        // POSIX getcwd() specifies ERANGE for that case.
+        errno = (rc == SYS_ERR_NAMETOOLONG) ? ERANGE : __jlibc_sys_to_errno(rc);
         return NULL;
     }
-
-    buf[0] = '/';
-    buf[1] = '\0';
     return buf;
 }
 
 int chdir(const char* path) {
-    // Awaits kernel SYS_CHDIR support.
-    (void)path;
-    errno = ENOSYS;
-    return -1;
+    if (path == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    long rc = sys_chdir(path);
+    if (rc < 0L) {
+        return (int)__jlibc_fail(rc);
+    }
+    return 0;
 }
-
 
 // ==============================================================================
 // 3. PROCESS IDENTITY & LIFECYCLE

@@ -1,10 +1,10 @@
 // File: ./user/echo.c
-#include "jos_user.h"
+#include <stdio.h>
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
-        if (i > 1 && u_puts(" ") < 0) return 1;
-        if (u_puts(argv[i]) < 0) return 1;
+        if (i > 1 && putchar(' ') == EOF) return 1;
+        if (fputs(argv[i], stdout) == EOF) return 1;
     }
-    return u_puts("\n") < 0;
+    return putchar('\n') == EOF ? 1 : 0;
 }
