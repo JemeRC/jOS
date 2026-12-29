@@ -393,6 +393,31 @@ static long sys_close(Task* self, int fd) {
     return (rc == VFS_ERR_NOENT) ? SYS_ERR_BADF : (long)rc;
 }
 
+static long sys_fcntl(Task* self, int fd, UINT64 cmd, UINT64 arg) {
+    VfsFile* f = task_fd_get(self, fd);
+    if (!f) return SYS_ERR_BADF;
+    switch (cmd) {
+        case SYS_F_DUPFD:
+            if (arg >= TASK_MAX_FDS) return SYS_ERR_INVAL;
+            return task_fd_dup(self, fd, (int)arg, 0);
+        case SYS_F_GETFD:
+            return self->fd_flags[fd];
+        case SYS_F_SETFD:
+            if (arg & ~(UINT64)SYS_FD_CLOEXEC) return SYS_ERR_INVAL;
+            self->fd_flags[fd] = (UINT8)arg;
+            return SYS_OK;
+        case SYS_F_GETFL:
+            return f->flags & (VFS_O_RDWR | VFS_O_APPEND);
+        case SYS_F_SETFL:
+            // Status flags are shared by all aliases. Access mode is fixed.
+            if (arg & ~(UINT64)(SYS_O_RDWR | SYS_O_APPEND)) return SYS_ERR_INVAL;
+            f->flags = (f->flags & ~VFS_O_APPEND) | ((UINT32)arg & VFS_O_APPEND);
+            return SYS_OK;
+        default:
+            return SYS_ERR_INVAL;
+    }
+}
+
 static long sys_seek(Task* self, int fd, long offset, int whence) {
     VfsFile* f = task_fd_get(self, fd);
     if (!f) return SYS_ERR_BADF;
@@ -621,6 +646,22 @@ static long syscall_dispatch_internal(UINT64 num,
 
         case SYS_STAT:
             return sys_stat(a0, a1, from_user);
+
+        case SYS_GETPPID:
+            return (long)self->parent_id;
+
+        case SYS_FTRUNCATE: {
+            VfsFile* file = task_fd_get(self, (int)a0);
+            if (!file || !(file->flags & VFS_O_WRONLY)) return SYS_ERR_BADF;
+            if ((long)a1 < 0 || file->node->type != VFS_NODE_FILE) return SYS_ERR_INVAL;
+            return vfs_truncate(file, a1);
+        }
+
+        case SYS_FCNTL:
+            return sys_fcntl(self, (int)a0, a1, a2);
+
+        case SYS_DUP2:
+            return task_fd_dup(self, (int)a0, (int)a1, 1);
 
         case SYS_FSTAT:
             return sys_fstat(self, (int)a0, a1, from_user);

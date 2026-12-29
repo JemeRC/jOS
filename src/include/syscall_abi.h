@@ -53,7 +53,18 @@
 #define SYS_PS               23U
 #define SYS_FREE_PAGES       24U
 #define SYS_KILL             25U  // Request interruption of a direct user child
-#define SYS_COUNT            26U
+#define SYS_FTRUNCATE        26U
+#define SYS_FCNTL            27U
+#define SYS_DUP2             28U
+#define SYS_GETPPID          29U
+#define SYS_COUNT            30U
+
+#define SYS_F_DUPFD          0U
+#define SYS_F_GETFD          1U
+#define SYS_F_SETFD          2U
+#define SYS_F_GETFL          3U
+#define SYS_F_SETFL          4U
+#define SYS_FD_CLOEXEC       1U
 
 // Optional third arguments to SPAWN and WAIT. Zero preserves Alpha IV behavior.
 #define SYS_SPAWN_BACKGROUND 1U

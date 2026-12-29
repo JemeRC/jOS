@@ -6,6 +6,7 @@
 //              edge cases against the j_-prefixed object files.
 // ==============================================================================
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -13,31 +14,24 @@
 #include <stdio.h>
 
 // Match jLibC/include/errno.h numeric values explicitly.
+#define J_EOVERFLOW 75
 #define J_EINVAL    22
 #define J_ERANGE    34
 #define J_ENOMEM    12
 #define J_ENOENT    2
 #define J_RAND_MAX  0x7FFFFFFF
 
-typedef struct _JLIBC_FILE JFILE;
 typedef struct { int quot; int rem; } j_div_t;
 
-// Backing errno and stream stubs required by printf.c / scanf.c on host.
-static int g_j_errno = 0;
-int* __jlibc_errno_location(void) { return &g_j_errno; }
-
-JFILE* j_stdin  = NULL;
-JFILE* j_stdout = NULL;
-JFILE* j_stderr = NULL;
-
-size_t j_fwrite(const void* p, size_t s, size_t n, JFILE* f) {
-    (void)p; (void)s; (void)n; (void)f;
-    return 0U;
-}
-int j_fgetc(JFILE* f) { (void)f; return -1; }
-int j_ungetc(int c, JFILE* f) { (void)c; (void)f; return -1; }
+int* __jlibc_errno_location(void);
+#define g_j_errno (*__jlibc_errno_location())
+int test_runtime(void);
 
 // Declarations for j_-prefixed jLibC functions under test.
+extern int j_isupper(int c);
+extern int j_islower(int c);
+extern int j_isalnum(int c);
+extern int j_toascii(int c);
 extern int j_isalpha(int c);
 extern int j_isdigit(int c);
 extern int j_isxdigit(int c);
@@ -116,6 +110,27 @@ static int cmp_int(const void* a, const void* b) {
 }
 
 static int test_ctype(void) {
+    // The host starts in the C locale. Compare truth values, not bit masks.
+    for (int c = EOF; c <= UCHAR_MAX; c++) {
+#define COMPARE_PREDICATE(fn) CHECK(!!j_##fn(c) == !!fn(c), #fn)
+        COMPARE_PREDICATE(isalnum);
+        COMPARE_PREDICATE(isalpha);
+        COMPARE_PREDICATE(isblank);
+        COMPARE_PREDICATE(iscntrl);
+        COMPARE_PREDICATE(isdigit);
+        COMPARE_PREDICATE(isgraph);
+        COMPARE_PREDICATE(islower);
+        COMPARE_PREDICATE(isprint);
+        COMPARE_PREDICATE(ispunct);
+        COMPARE_PREDICATE(isspace);
+        COMPARE_PREDICATE(isupper);
+        COMPARE_PREDICATE(isxdigit);
+#undef COMPARE_PREDICATE
+        CHECK(j_toupper(c) == toupper(c) && j_tolower(c) == tolower(c), "case conversion");
+        CHECK(j_isascii(c) == (c >= 0 && c < 128), "isascii");
+        CHECK(j_toascii(c) == (c & 127), "toascii");
+    }
+
     CHECK(j_isalpha('A') && j_isalpha('z') && !j_isalpha('0'), "isalpha");
     CHECK(j_isdigit('5') && !j_isdigit('a'), "isdigit");
     CHECK(j_isxdigit('f') && j_isxdigit('A') && !j_isxdigit('g'), "isxdigit");
@@ -275,6 +290,12 @@ static int test_printf_scanf(void) {
           j_strcmp(buf, "-00042 0x2a abc (nil)") == 0, "mixed printf");
     CHECK(j_snprintf(buf, 4, "abcdef") == 6 && j_strcmp(buf, "abc") == 0,
           "snprintf truncate");
+    CHECK(j_snprintf(buf, 4, "%*s", INT_MAX, "x") == INT_MAX &&
+          j_strcmp(buf, "   ") == 0, "large truncated width");
+    CHECK(j_snprintf(NULL, 0, "%*s", INT_MIN, "") < 0 && g_j_errno == J_EOVERFLOW,
+          "negative width overflow");
+    CHECK(j_snprintf(NULL, 0, "%2147483648d", 0) < 0, "literal width overflow");
+    CHECK(j_snprintf(NULL, 0, "%.*s", -1, "abc") == 3, "negative precision");
     CHECK(j_snprintf(NULL, 0, "abcdef") == 6, "snprintf size=0");
 
     int  a = 0, b = 0, c = 0;
@@ -282,6 +303,8 @@ static int test_printf_scanf(void) {
     CHECK(j_sscanf("42 -7 0xff hello", "%d %d %i %15s", &a, &b, &c, w) == 4 &&
           a == 42 && b == -7 && c == 255 && j_strcmp(w, "hello") == 0,
           "sscanf basic");
+    CHECK(j_sscanf("123", "%[a-z]", w) == 0, "scanset mismatch");
+    CHECK(j_sscanf("", "%[a-z]", w) == EOF, "scanset end of input");
     CHECK(j_sscanf("abc123", "%[a-z]%*d", w) == 1 && j_strcmp(w, "abc") == 0,
           "sscanf scanset + suppress");
     return 0;
@@ -294,6 +317,11 @@ int main(void) {
     if (test_strto_and_algo() != 0)  return 4;
     if (test_printf_scanf() != 0)    return 5;
 
+    int line = test_runtime();
+    if (line != 0) {
+        fprintf(stderr, "[FAIL] tests/test_runtime.c:%d\n", line);
+        return 6;
+    }
     printf("[OK] jLibC host unit tests passed under ASan + UBSan\n");
     return 0;
 }

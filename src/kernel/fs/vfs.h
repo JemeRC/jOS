@@ -109,6 +109,7 @@ struct VfsNode {
 };
 
 typedef struct VfsFile {
+    UINT32   refs;  // Duplicated descriptors share this handle and its offset.
     Mutex    lock;
     VfsNode* node;
     UINT64   offset;
@@ -137,6 +138,7 @@ int  vfs_mount(const char* path, VfsNode* root);
 void vfs_dump_mounts(void);
 
 int  vfs_open(const char* path, UINT32 flags, VfsFile** out_file);
+void vfs_file_ref(VfsFile* file);
 int  vfs_close(VfsFile* file);
 
 long vfs_read(VfsFile* file, void* buf, UINT64 len);

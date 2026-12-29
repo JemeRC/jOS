@@ -16,7 +16,7 @@
 // 0. STREAM STATE & CAPABILITY FLAGS
 // ==============================================================================
 
-#define JFILE_INUSE    (1U << 0)   // Slot in g_jfiles[] is allocated.
+#define JFILE_INUSE    (1U << 0)   // Slot in __jlibc_files[] is allocated.
 #define JFILE_READ     (1U << 1)   // Stream allows read operations.
 #define JFILE_WRITE    (1U << 2)   // Stream allows write operations.
 #define JFILE_APPEND   (1U << 3)   // Stream was opened in append mode.
@@ -44,8 +44,6 @@ struct _JLIBC_FILE {
     size_t         wlen;
     int            has_unget;
     unsigned char  unget_ch;
-    int            is_tmp;
-    char           tmp_path[L_tmpnam];
 };
 
 
@@ -75,9 +73,6 @@ void __jlibc_init_stream(FILE* stream, size_t slot_idx, int fd,
 
 // Releases a non-static slot back to the pool (static slots remain usable).
 void __jlibc_release_stream(FILE* stream);
-
-// Flushes, closes, and unlinks any open temporary streams (called by exit()).
-void __jlibc_close_tmpfiles(void);
 
 // Allocates a free slot from __jlibc_files[] and sets *out_idx. Returns NULL if full.
 FILE* __jlibc_alloc_stream(size_t* out_idx);

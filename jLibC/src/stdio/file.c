@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <internal/syscalls.h>
@@ -81,13 +82,21 @@ int __jlibc_flush_out(FILE* stream) {
         return 0;
     }
 
-    int rc = __jlibc_write_all(stream->fd, stream->buf, stream->wlen);
-    stream->wlen   = 0U;
-    stream->flags &= ~JFILE_DIRTY;
-    if (rc < 0) {
-        stream->flags |= JFILE_ERR;
-        return EOF;
+    size_t sent = 0;
+    while (sent < stream->wlen) {
+        ssize_t n = write(stream->fd, stream->buf + sent, stream->wlen - sent);
+        if (n <= 0) {
+            if (n == 0) errno = EIO;
+            // Keep only the unsent suffix so a later fflush can retry.
+            stream->wlen -= sent;
+            memmove(stream->buf, stream->buf + sent, stream->wlen);
+            stream->flags |= JFILE_ERR;
+            return EOF;
+        }
+        sent += (size_t)n;
     }
+    stream->wlen = 0;
+    stream->flags &= ~JFILE_DIRTY;
     return 0;
 }
 
@@ -143,19 +152,28 @@ int __jlibc_parse_mode(const char* mode, int* out_oflags,
             return -1;
     }
 
+    int has_binary = 0;
     int has_plus = 0;
     int has_excl = 0;
 
     for (size_t i = 1U; mode[i] != '\0'; i++) {
         switch (mode[i]) {
             case '+':
+                if (has_plus) {
+                    errno = EINVAL;
+                    return -1;
+                }
                 has_plus = 1;
                 break;
             case 'b':
-                // Binary mode is identical to text mode in jOS.
+                if (has_binary) {
+                    errno = EINVAL;
+                    return -1;
+                }
+                has_binary = 1;
                 break;
             case 'x':
-                if (mode[0] == 'r') {
+                if (has_excl || mode[0] != 'w') {
                     errno = EINVAL;
                     return -1;
                 }
@@ -194,8 +212,6 @@ void __jlibc_init_stream(FILE* stream, size_t slot_idx, int fd,
     stream->wlen        = 0U;
     stream->has_unget   = 0;
     stream->unget_ch    = 0U;
-    stream->is_tmp      = 0;
-    stream->tmp_path[0] = '\0';
 }
 
 void __jlibc_release_stream(FILE* stream) {
@@ -206,8 +222,6 @@ void __jlibc_release_stream(FILE* stream) {
         stream->rlen        = 0U;
         stream->wlen        = 0U;
         stream->has_unget   = 0;
-        stream->is_tmp      = 0;
-        stream->tmp_path[0] = '\0';
         return;
     }
 
@@ -220,8 +234,6 @@ void __jlibc_release_stream(FILE* stream) {
     stream->rlen        = 0U;
     stream->wlen        = 0U;
     stream->has_unget   = 0;
-    stream->is_tmp      = 0;
-    stream->tmp_path[0] = '\0';
 }
 
 FILE* __jlibc_alloc_stream(size_t* out_idx) {
@@ -291,13 +303,7 @@ FILE* freopen(const char* restrict pathname, const char* restrict mode,
     int          keep_static = (stream->flags & JFILE_STATIC) != 0U;
     size_t       idx         = stream_slot_index(stream);
     int          old_fd      = stream->fd;
-    int          old_tmp     = stream->is_tmp;
-    char         old_path[L_tmpnam];
     unsigned int old_bufmode = (unsigned int)stream->bufmode;
-
-    for (size_t i = 0U; i < L_tmpnam; i++) {
-        old_path[i] = stream->tmp_path[i];
-    }
 
     if (stream->flags & JFILE_DIRTY) {
         (void)__jlibc_flush_out(stream);
@@ -309,32 +315,38 @@ FILE* freopen(const char* restrict pathname, const char* restrict mode,
         if (old_fd >= 0) {
             (void)close(old_fd);
         }
-        if (old_tmp) {
-            (void)unlink(old_path);
-        }
         __jlibc_release_stream(stream);
         return NULL;
     }
 
     if (pathname == NULL) {
-        if (old_fd < 0) {
-            errno = EBADF;
+        // Reuse only a compatible open file description. The access bits
+        // cannot be changed by F_SETFL.
+        int flags = fcntl(old_fd, F_GETFL);
+        int requested = oflags & O_ACCMODE;
+        if (flags >= 0 && ((oflags & O_EXCL) || (flags & requested) != requested)) {
+            errno = EINVAL;
+            flags = -1;
+        }
+        if (flags < 0 ||
+            ((oflags & O_TRUNC) && ftruncate(old_fd, 0) < 0) ||
+            fcntl(old_fd, F_SETFL, oflags & O_APPEND) < 0) {
+            int saved = errno;
+            if (old_fd >= 0) (void)close(old_fd);
+            __jlibc_release_stream(stream);
+            errno = saved;
             return NULL;
         }
+        int saved = errno;
+        (void)lseek(old_fd, 0, SEEK_SET);
+        errno = saved;
         __jlibc_init_stream(stream, idx, old_fd, jflags, (int)old_bufmode,
                             keep_static);
-        stream->is_tmp = old_tmp;
-        for (size_t i = 0U; i < L_tmpnam; i++) {
-            stream->tmp_path[i] = old_path[i];
-        }
         return stream;
     }
 
     if (old_fd >= 0) {
         (void)close(old_fd);
-    }
-    if (old_tmp) {
-        (void)unlink(old_path);
     }
 
     int new_fd = open(pathname, oflags, 0666);
@@ -364,23 +376,8 @@ int fclose(FILE* stream) {
         close_rc = close(stream->fd);
     }
 
-    if (stream->is_tmp && stream->tmp_path[0] != '\0') {
-        int saved_errno = errno;
-        (void)unlink(stream->tmp_path);
-        errno = saved_errno;
-    }
-
     __jlibc_release_stream(stream);
     return (flush_rc == EOF || close_rc < 0) ? EOF : 0;
-}
-
-void __jlibc_close_tmpfiles(void) {
-    for (size_t i = 0U; i < FOPEN_MAX; i++) {
-        FILE* f = &__jlibc_files[i];
-        if ((f->flags & JFILE_INUSE) && f->is_tmp) {
-            (void)fclose(f);
-        }
-    }
 }
 
 int fflush(FILE* stream) {
@@ -405,6 +402,14 @@ int fflush(FILE* stream) {
 
     if (stream->flags & JFILE_DIRTY) {
         return __jlibc_flush_out(stream);
+    }
+    if ((stream->flags & JFILE_READING) || stream->has_unget) {
+        // Synchronize the descriptor with the logical position for regular
+        // files. Never discard console input that cannot be read again.
+        SysStat st;
+        long rc = sys_fstat(stream->fd, &st);
+        if (rc < 0) return (int)__jlibc_fail(rc);
+        if (st.type == SYS_NODE_FILE) __jlibc_drop_read_buf(stream);
     }
     return 0;
 }
@@ -431,6 +436,10 @@ int setvbuf(FILE* restrict stream, char* restrict buf, int mode, size_t size) {
         return -1;
     }
 
+    if (mode != _IONBF && buf != NULL && size == 0U) {
+        errno = EINVAL;
+        return -1;
+    }
     stream->bufmode = mode;
 
     if (mode == _IONBF) {
@@ -440,10 +449,6 @@ int setvbuf(FILE* restrict stream, char* restrict buf, int mode, size_t size) {
     }
 
     if (buf != NULL) {
-        if (size == 0U) {
-            errno = EINVAL;
-            return -1;
-        }
         stream->buf     = (unsigned char*)buf;
         stream->buf_cap = size;
         stream->flags  |= JFILE_USERBUF;
@@ -461,7 +466,12 @@ int setvbuf(FILE* restrict stream, char* restrict buf, int mode, size_t size) {
 }
 
 int remove(const char* pathname) {
-    return unlink(pathname);
+    if (!pathname) {
+        errno = EFAULT;
+        return -1;
+    }
+    long rc = sys_unlink(pathname);
+    return rc < 0 ? (int)__jlibc_fail(rc) : 0;
 }
 
 int rename(const char* oldpath, const char* newpath) {
@@ -479,8 +489,18 @@ int rename(const char* oldpath, const char* newpath) {
 char* tmpnam(char* s) {
     char*        dst = (s != NULL) ? s : g_tmpnam_buf;
     unsigned int pid = (unsigned int)getpid();
-    format_tmp_name(dst, pid, ++g_tmp_counter);
-    return dst;
+    for (unsigned int attempt = 0; attempt < TMP_MAX; attempt++) {
+        format_tmp_name(dst, pid, ++g_tmp_counter);
+        SysStat st;
+        long rc = sys_stat(dst, &st);
+        if (rc == SYS_ERR_NOENT) return dst;
+        if (rc < 0) {
+            __jlibc_fail(rc);
+            return NULL;
+        }
+    }
+    errno = EEXIST;
+    return NULL;
 }
 
 FILE* tmpfile(void) {
@@ -497,12 +517,15 @@ FILE* tmpfile(void) {
 
         int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd >= 0) {
-            __jlibc_init_stream(f, idx, fd, JFILE_READ | JFILE_WRITE,
-                                _IOFBF, 0);
-            f->is_tmp = 1;
-            for (size_t i = 0U; i < L_tmpnam; i++) {
-                f->tmp_path[i] = path[i];
+            // tmpfs keeps the open inode alive until the last close.
+            // Removing the name immediately also handles abnormal exit.
+            long rc = sys_unlink(path);
+            if (rc < 0) {
+                (void)close(fd);
+                __jlibc_fail(rc);
+                return NULL;
             }
+            __jlibc_init_stream(f, idx, fd, JFILE_READ | JFILE_WRITE, _IOFBF, 0);
             return f;
         }
         if (errno != EEXIST) {
@@ -538,7 +561,13 @@ FILE* fdopen(int fd, const char* mode) {
     if (__jlibc_parse_mode(mode, &oflags, &jflags) < 0) {
         return NULL;
     }
-    (void)oflags;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) return NULL;
+    int access_mode = oflags & O_ACCMODE;
+    if ((oflags & O_EXCL) || (flags & access_mode) != access_mode) {
+        errno = EINVAL;
+        return NULL;
+    }
 
     size_t idx = 0U;
     FILE*  f   = __jlibc_alloc_stream(&idx);
@@ -546,6 +575,9 @@ FILE* fdopen(int fd, const char* mode) {
         return NULL;
     }
 
+    if ((oflags & O_APPEND) && !(flags & O_APPEND) &&
+        fcntl(fd, F_SETFL, flags | O_APPEND) < 0) return NULL;
+    if (flags & O_APPEND) jflags |= JFILE_APPEND;
     __jlibc_init_stream(f, idx, fd, jflags, _IOFBF, 0);
     return f;
 }

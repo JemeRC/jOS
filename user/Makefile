@@ -21,11 +21,13 @@ JLIBC_DIR  := $(abspath $(USER_SRC)/../jLibC)
 JLIBC_OUT  := $(abspath $(OUT_DIR)/..)/jLibC
 JLIBC_DEPS := $(wildcard $(JLIBC_DIR)/Makefile \
                          $(JLIBC_DIR)/include/*.h \
+                         $(JLIBC_DIR)/include/*/*.h \
                          $(JLIBC_DIR)/src/*/*.h \
                          $(JLIBC_DIR)/src/*/*.c) \
               $(USER_SRC)/arch.mk \
               $(USER_SRC)/jos_user.h \
-              $(USER_SRC)/../src/include/syscall_abi.h
+              $(USER_SRC)/../src/include/syscall_abi.h \
+              $(USER_SRC)/../src/include/bootinfo.h
 
 USER_JLIBC_FLAGS    := -I$(JLIBC_DIR)/include -ffunction-sections -fdata-sections
 USER_LDFLAGS_COMMON := --gc-sections

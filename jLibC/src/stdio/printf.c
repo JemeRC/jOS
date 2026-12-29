@@ -33,7 +33,7 @@ typedef struct {
 } OutSink;
 
 static void sink_write(OutSink* s, const char* data, size_t len) {
-    if (len == 0U) {
+    if (s->err || len == 0U) {
         return;
     }
 
@@ -57,12 +57,26 @@ static void sink_write(OutSink* s, const char* data, size_t len) {
 }
 
 static void sink_repeat(OutSink* s, char ch, size_t count) {
-    char pad[32];
-    if (count == 0U) {
+    if (s->err || count == 0U) return;
+    if (count > (size_t)INT_MAX - s->total) {
+        s->err = 1;
+        errno = EOVERFLOW;
         return;
     }
+    // snprintf counts the full padding, but only writes what fits.
+    if (!s->stream) {
+        if (s->buf && s->cap > 0U && s->pos < s->cap - 1U) {
+            size_t space = s->cap - 1U - s->pos;
+            size_t take = count < space ? count : space;
+            memset(s->buf + s->pos, ch, take);
+            s->pos += take;
+        }
+        s->total += count;
+        return;
+    }
+    char pad[32];
     memset(pad, ch, sizeof(pad));
-    while (count > 0U) {
+    while (!s->err && count > 0U) {
         size_t chunk = (count < sizeof(pad)) ? count : sizeof(pad);
         sink_write(s, pad, chunk);
         count -= chunk;
@@ -111,7 +125,7 @@ static uintmax_t fetch_unsigned(va_list* ap, LenMod len) {
         case LEN_L:  return va_arg(*ap, unsigned long);
         case LEN_LL: return va_arg(*ap, unsigned long long);
         case LEN_Z:  return (uintmax_t)va_arg(*ap, size_t);
-        case LEN_T:  return (uintmax_t)va_arg(*ap, ptrdiff_t);
+        case LEN_T:  return (uintmax_t)va_arg(*ap, size_t);
         case LEN_J:  return va_arg(*ap, uintmax_t);
         default:     return va_arg(*ap, unsigned int);
     }
@@ -194,7 +208,7 @@ static int format_core(OutSink* s, const char* fmt, va_list ap_in) {
     va_list ap;
     va_copy(ap, ap_in);
 
-    while (*fmt != '\0') {
+    while (!s->err && *fmt != '\0') {
         if (*fmt != '%') {
             const char* start = fmt;
             while (*fmt != '\0' && *fmt != '%') {
@@ -230,16 +244,16 @@ static int format_core(OutSink* s, const char* fmt, va_list ap_in) {
             if (w < 0) {
                 flags |= FL_LEFT;
                 unsigned int uw = 0U - (unsigned int)w;
-                width = (uw > (unsigned int)INT_MAX) ? INT_MAX : (int)uw;
+                if (uw > (unsigned int)INT_MAX) goto overflow;
+                width = (int)uw;
             } else {
                 width = w;
             }
         } else {
             while (*fmt >= '0' && *fmt <= '9') {
                 int d = *fmt++ - '0';
-                if (width <= (INT_MAX - d) / 10) {
-                    width = width * 10 + d;
-                }
+                if (width > (INT_MAX - d) / 10) goto overflow;
+                width = width * 10 + d;
             }
         }
 
@@ -260,9 +274,8 @@ static int format_core(OutSink* s, const char* fmt, va_list ap_in) {
             } else {
                 while (*fmt >= '0' && *fmt <= '9') {
                     int d = *fmt++ - '0';
-                    if (prec <= (INT_MAX - d) / 10) {
-                        prec = prec * 10 + d;
-                    }
+                    if (prec > (INT_MAX - d) / 10) goto overflow;
+                    prec = prec * 10 + d;
                 }
             }
         }
@@ -421,6 +434,11 @@ static int format_core(OutSink* s, const char* fmt, va_list ap_in) {
         }
     }
 
+    goto finish;
+overflow:
+    errno = EOVERFLOW;
+    s->err = 1;
+finish:
     va_end(ap);
 
     if (s->stream == NULL && s->buf != NULL && s->cap > 0U) {

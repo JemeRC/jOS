@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 // ==============================================================================
 // 0. CHARACTER & LINE INPUT/OUTPUT
@@ -51,10 +52,12 @@ int fgetc(FILE* stream) {
     }
 
     if (stream->rpos < stream->rlen) {
-        flush_stdout_if_needed(stream);
         return (int)stream->buf[stream->rpos++];
     }
 
+    if (stream->flags & JFILE_EOF) return EOF;
+    // Flush a pending prompt before the read can block, even without buffering.
+    flush_stdout_if_needed(stream);
     if (stream->bufmode == _IONBF || stream->buf == NULL ||
         stream->buf_cap == 0U) {
         unsigned char ch = 0U;
@@ -160,6 +163,9 @@ int fputc(int c, FILE* stream) {
         return (int)ch;
     }
 
+    if (stream->wlen == stream->buf_cap && __jlibc_flush_out(stream) == EOF) {
+        return EOF;
+    }
     stream->buf[stream->wlen++] = ch;
     stream->flags              |= JFILE_DIRTY;
 
@@ -255,6 +261,8 @@ size_t fread(void* restrict ptr, size_t size, size_t nmemb,
             continue;
         }
 
+        if (stream->flags & JFILE_EOF) break;
+        flush_stdout_if_needed(stream);
         size_t rem = total - done;
         if (stream->bufmode == _IONBF || stream->buf == NULL ||
             stream->buf_cap == 0U || rem >= stream->buf_cap) {
@@ -271,7 +279,6 @@ size_t fread(void* restrict ptr, size_t size, size_t nmemb,
             break;
         }
 
-        flush_stdout_if_needed(stream);
         ssize_t n = read(stream->fd, stream->buf, stream->buf_cap);
         if (n > 0) {
             stream->rlen   = (size_t)n;
@@ -335,6 +342,9 @@ size_t fwrite(const void* restrict ptr, size_t size, size_t nmemb,
         return done / size;
     }
 
+    if (stream->wlen == stream->buf_cap && __jlibc_flush_out(stream) == EOF) {
+        return 0U;
+    }
     while (done < total) {
         if (stream->bufmode == _IOLBF) {
             unsigned char ch = src[done];
@@ -410,6 +420,10 @@ int fseeko(FILE* stream, off_t offset, int whence) {
         if (stream->has_unget) {
             unread += 1U;
         }
+        if (unread > INT64_MAX || offset < INT64_MIN + (off_t)unread) {
+            errno = EOVERFLOW;
+            return -1;
+        }
         adj_offset -= (off_t)unread;
     }
 
@@ -437,6 +451,15 @@ off_t ftello(FILE* stream) {
     }
 
     if (stream->flags & JFILE_DIRTY) {
+        if (stream->flags & JFILE_APPEND) {
+            struct stat st;
+            if (fstat(stream->fd, &st) < 0) return -1;
+            pos = st.st_size;
+        }
+        if (stream->wlen > (size_t)(INT64_MAX - pos)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
         return pos + (off_t)stream->wlen;
     }
 

@@ -9,6 +9,11 @@
 
 #include <syscall_abi.h>
 
+// Host tests use the same argument packing and replace only the trap.
+#ifdef JOS_SYSCALL_DISPATCH
+long JOS_SYSCALL_DISPATCH(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64, UINT64);
+#define sys_call6 JOS_SYSCALL_DISPATCH
+#else
 static inline long sys_call6(UINT64 num, UINT64 a0, UINT64 a1, UINT64 a2,
                              UINT64 a3, UINT64 a4, UINT64 a5) {
 #if defined(__x86_64__)
@@ -56,6 +61,8 @@ static inline long sys_call6(UINT64 num, UINT64 a0, UINT64 a1, UINT64 a2,
 #endif
 }
 
+#endif
+
 __attribute__((noreturn))
 static inline void sys_exit(int code) {
     sys_call6(SYS_EXIT, (UINT64)(long)code, 0, 0, 0, 0, 0);
@@ -84,6 +91,26 @@ static inline long sys_seek(int fd, long offset, int whence) {
 
 static inline long sys_stat(const char* path, SysStat* out) {
     return sys_call6(SYS_STAT, (UINT64)(unsigned long)path, (UINT64)(unsigned long)out, 0, 0, 0, 0);
+}
+
+static inline long sys_ftruncate(int fd, long length) {
+    return sys_call6(SYS_FTRUNCATE, (UINT64)(long)fd, (UINT64)length, 0, 0, 0, 0);
+}
+
+static inline long sys_fcntl(int fd, int cmd, int arg) {
+    return sys_call6(SYS_FCNTL, (UINT64)(long)fd, (UINT64)(long)cmd, (UINT64)(long)arg, 0, 0, 0);
+}
+
+static inline long sys_dup2(int fd, int dst) {
+    return sys_call6(SYS_DUP2, (UINT64)(long)fd, (UINT64)(long)dst, 0, 0, 0, 0);
+}
+
+static inline long sys_getppid(void) {
+    return sys_call6(SYS_GETPPID, 0, 0, 0, 0, 0, 0);
+}
+
+static inline long sys_fstat(int fd, SysStat* out) {
+    return sys_call6(SYS_FSTAT, (UINT64)(long)fd, (UINT64)out, 0, 0, 0, 0);
 }
 
 static inline long sys_mkdir(const char* path) {

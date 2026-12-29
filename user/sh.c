@@ -173,8 +173,11 @@ static int execute(Command* cmd) {
 }
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    int batch = argc == 3 && !u_strcmp(argv[1], "-c");
+    if (argc > 1 && !batch) {
+        u_puts("usage: sh [-c command]\n");
+        return 2;
+    }
     static char line[SH_LINE_MAX];
     static Command cmd;
     if (sys_getcwd(sh_cwd, sizeof(sh_cwd)) < 0) return 1;
@@ -183,10 +186,10 @@ int main(int argc, char** argv) {
     if (!sh_var("PATH")) sys_env_set("PATH", "/bin");
     if (!sh_var("USER")) sys_env_set("USER", "jos");
     sh_env_refresh();
-    u_puts("\njOS user shell (/bin/sh) - type 'help' for commands.\n");
+    if (!batch) u_puts("\njOS user shell (/bin/sh) - type 'help' for commands.\n");
     for (;;) {
         sh_collect_jobs();
-        int result = sh_read_line(line);
+        int result = batch ? LINE_OK : sh_read_line(line);
         if (result == LINE_EOF) break;
         if (result == LINE_ERROR) {
             u_puts("sh: console I/O failed\n");
@@ -201,7 +204,7 @@ int main(int argc, char** argv) {
             sh_status = 130;
             continue;
         }
-        const char* next = line;
+        const char* next = batch ? argv[2] : line;
         while (*next) {
             int n = sh_parse(&next, &cmd);
             if (n < 0) sh_status = 2;
@@ -210,6 +213,7 @@ int main(int argc, char** argv) {
             sh_status = execute(&cmd);
             if (sh_status == 130) break;
         }
+        if (batch) break;
     }
 leave:
     // A shell session owns its jobs. Avoid output racing the recovery console.
@@ -219,5 +223,5 @@ leave:
     for (UINT32 i = 0; i < SH_JOBS; i++) {
         if (jobs[i].pid) collect(i, 1);
     }
-    return 0;
+    return batch ? sh_status : 0;
 }

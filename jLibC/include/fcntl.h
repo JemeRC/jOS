@@ -62,7 +62,7 @@ typedef uint32_t mode_t;
 // ==============================================================================
 // 2. FILE DESCRIPTOR CONTROL COMMANDS (FOR fcntl)
 // ==============================================================================
-// Reserved for future kernel SYS_FCNTL support.
+// F_SETFL changes O_APPEND. FD_CLOEXEC is stored for future exec support.
 
 // Duplicate fd using the lowest available descriptor >= third argument.
 #define F_DUPFD     0
@@ -97,7 +97,7 @@ int open(const char* pathname, int flags, ...);
 int creat(const char* pathname, mode_t mode);
 
 // Performs a control operation (F_*) on an open file descriptor.
-// Note: awaits kernel SYS_FCNTL; returns -1 with errno = ENOSYS until wired.
+// F_DUPFD, F_SETFD and F_SETFL take an int as their third argument.
 int fcntl(int fd, int cmd, ...);
 
 #ifdef __cplusplus

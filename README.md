@@ -6,7 +6,7 @@ The tested baseline is **Alpha IV**. Development on `master` adds per-task worki
 
 ## First boot in QEMU
 
-For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
+For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
 git clone https://github.com/JemeRC/jOS.git
@@ -119,7 +119,7 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 
 ## Developing jLibC
 
-Build the standalone archive with `make -C jLibC`. The [library guide](jLibC/README.md) describes the headers, sources and tests. The shell still uses [the freestanding syscall wrappers](user/jos_user.h) directly.
+The user build links jLibC into each program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
 
 For the `unistd.h` wrappers, `sys_chdir(path)` returns zero on success. `sys_getcwd(buf, capacity)` writes a NUL-terminated absolute path and returns its length excluding the terminator. A `SYS_PATH_MAX` buffer (256 bytes) fits every valid working directory. A short buffer returns `SYS_ERR_NAMETOOLONG` without changing the destination. Both calls return negative error codes on failure.
 

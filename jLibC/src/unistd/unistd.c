@@ -12,6 +12,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <internal/syscalls.h>
 #include <internal/errno_internal.h>
 
@@ -65,69 +67,75 @@ off_t lseek(int fd, off_t offset, int whence) {
     return (off_t)ret;
 }
 
-int unlink(const char* pathname) {
-    long ret = sys_unlink(pathname);
-    if (ret < 0L) {
-        return (int)__jlibc_fail(ret);
-    }
-    return 0;
-}
-
-int rmdir(const char* pathname) {
-    if (pathname == NULL) {
+static int remove_node(const char* path, int directory) {
+    if (!path) {
         errno = EFAULT;
         return -1;
     }
     SysStat st;
-    long rc = sys_stat(pathname, &st);
-    if (rc < 0L) {
-        return (int)__jlibc_fail(rc);
-    }
-    if (st.type != SYS_NODE_DIR) {
-        errno = ENOTDIR;
+    long rc = sys_stat(path, &st);
+    if (rc < 0) return (int)__jlibc_fail(rc);
+    if (directory != (st.type == SYS_NODE_DIR)) {
+        errno = directory ? ENOTDIR : EISDIR;
         return -1;
     }
-    return unlink(pathname);
+    rc = sys_unlink(path);
+    return rc < 0 ? (int)__jlibc_fail(rc) : 0;
+}
+
+int unlink(const char* pathname) {
+    return remove_node(pathname, 0);
+}
+
+int rmdir(const char* pathname) {
+    return remove_node(pathname, 1);
 }
 
 int truncate(const char* path, off_t length) {
-    // Awaits kernel SYS_TRUNCATE support.
-    (void)path;
-    (void)length;
-    errno = ENOSYS;
-    return -1;
+    if (length < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    int rc = ftruncate(fd, length);
+    int saved = errno;
+    int closed = close(fd);
+    if (rc < 0) {
+        errno = saved;
+        return -1;
+    }
+    return closed;
 }
 
 int ftruncate(int fd, off_t length) {
-    // Awaits kernel SYS_FTRUNCATE support.
-    (void)fd;
-    (void)length;
-    errno = ENOSYS;
-    return -1;
+    if (length < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    long rc = sys_ftruncate(fd, (long)length);
+    return rc < 0 ? (int)__jlibc_fail(rc) : 0;
 }
 
 int fsync(int fd) {
-    if (fd < 0) {
-        errno = EBADF;
+    // tmpfs has no pending disk writes, but the descriptor must be valid.
+    SysStat st;
+    long rc = sys_fstat(fd, &st);
+    if (rc < 0) return (int)__jlibc_fail(rc);
+    if (st.type == SYS_NODE_DEV) {
+        errno = EINVAL;
         return -1;
     }
-    // RAM-backed tmpfs/devfs requires no disk flush; awaits persistent storage.
     return 0;
 }
 
 int dup(int oldfd) {
-    // Awaits kernel SYS_DUP support.
-    (void)oldfd;
-    errno = ENOSYS;
-    return -1;
+    return fcntl(oldfd, F_DUPFD, 0);
 }
 
 int dup2(int oldfd, int newfd) {
-    // Awaits kernel SYS_DUP2 support.
-    (void)oldfd;
-    (void)newfd;
-    errno = ENOSYS;
-    return -1;
+    long rc = sys_dup2(oldfd, newfd);
+    return rc < 0 ? (int)__jlibc_fail(rc) : (int)rc;
 }
 
 int pipe(int pipefd[2]) {
@@ -138,15 +146,16 @@ int pipe(int pipefd[2]) {
 }
 
 int isatty(int fd) {
-    if (fd < 0) {
-        errno = EBADF;
+    SysStat st, console;
+    long rc = sys_fstat(fd, &st);
+    if (rc < 0) {
+        __jlibc_fail(rc);
         return 0;
     }
-    // Provisional heuristic before pipes/redirection exist: descriptors 0..2
-    // map to the interactive devfs console at process startup.
-    if (fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO) {
-        return 1;
-    }
+    // Background tasks start with /dev/null on fd 0. A console can also
+    // be opened on an arbitrary descriptor.
+    if (st.type == SYS_NODE_DEV && sys_stat("/dev/console", &console) == SYS_OK &&
+        st.ino == console.ino) return 1;
     errno = ENOTTY;
     return 0;
 }
@@ -173,7 +182,20 @@ int access(const char* pathname, int mode) {
 // ==============================================================================
 
 char* getcwd(char* buf, size_t size) {
-    if (buf == NULL || size == 0U) {
+    if (buf == NULL) {
+        char path[SYS_PATH_MAX];
+        char* result = getcwd(path, sizeof(path));
+        if (!result) return NULL;
+        size_t need = strlen(path) + 1U;
+        if (size && size < need) {
+            errno = ERANGE;
+            return NULL;
+        }
+        result = malloc(size ? size : need);
+        if (result) memcpy(result, path, need);
+        return result;
+    }
+    if (size == 0U) {
         errno = EINVAL;
         return NULL;
     }
@@ -215,8 +237,8 @@ pid_t getpid(void) {
 }
 
 pid_t getppid(void) {
-    // Awaits parent-process tracking / SYS_GETPPID in kernel.
-    return 0;
+    long rc = sys_getppid();
+    return rc < 0 ? (pid_t)__jlibc_fail(rc) : (pid_t)rc;
 }
 
 pid_t fork(void) {
@@ -262,7 +284,8 @@ int usleep(unsigned int usec) {
     if (usec > 0U) {
         // jOS timer exposes millisecond granularity (SYS_SLEEP_MS); round up.
         UINT64 ms = ((UINT64)usec + 999ULL) / 1000ULL;
-        (void)sys_sleep_ms(ms);
+        long rc = sys_sleep_ms(ms);
+        if (rc < 0) return (int)__jlibc_fail(rc);
     }
     return 0;
 }

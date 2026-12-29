@@ -37,11 +37,14 @@ def check_console(vm):
             vm.stdin.flush()
             return expect(prompt, *markers)
 
-        expect(b"jOS:/$ ", b"CWD smoke test passed", b"ELF64 smoke test passed",
+        expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
+               b"ELF64 smoke test passed",
                b"jOS user shell (/bin/sh)")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
         command(b"echo hello jOS", b"\nhello jOS\n")
+        command(b"sh -c 'cd /bin; pwd'", b"\n/bin\n")
+        command(b"sh -c 'cd /missing'", b"not found", b"exit status 1")
         command(b"cat /", b"cat: error reading /", b"exit status 1")
         command(b"echo" + b" x" * 16, b"too many arguments")
         demo = b"jOS:/demo$ "

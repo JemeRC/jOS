@@ -77,20 +77,20 @@ JOS_JLIBC_NORETURN void _Exit(int status);
 // Registers func to be called at normal exit() in LIFO order. Returns 0 on OK.
 int atexit(void (*func)(void));
 
-// Looks up an environment variable by name.
-// Note: awaits environment block support; returns NULL until implemented.
+// Values belong to the library. Copy them before changing the environment.
 char* getenv(const char* name);
+int setenv(const char* name, const char* value, int overwrite);
+int unsetenv(const char* name);
 
-// Executes a command string through /bin/sh.
-// Note: returns non-zero (availability query if command == NULL) until wired.
+// NULL checks for /bin/sh. Otherwise run sh -c and return the raw jOS exit
+// status. A command must fit in one argument (127 bytes plus NUL).
 int system(const char* command);
 
 
 // ==============================================================================
 // 2. DYNAMIC MEMORY MANAGEMENT
 // ==============================================================================
-// Backed by a user-space allocator once kernel heap extension (sbrk/mmap) lands
-// or over a fixed arena buffer in early bring-up.
+// The default per-process heap arena is 64 KiB (JLIBC_HEAP_ARENA_SIZE).
 
 // Allocates size uninitialized bytes. Returns NULL if allocation fails.
 void* malloc(size_t size);

@@ -482,6 +482,7 @@ int vfs_open(const char* path, UINT32 flags, VfsFile** out_file) {
         return rc;
     }
 
+    f->refs = 1U;
     mutex_init(&f->lock);
     f->node   = node;
     f->offset = 0ULL;
@@ -490,8 +491,18 @@ int vfs_open(const char* path, UINT32 flags, VfsFile** out_file) {
     return VFS_OK;
 }
 
+void vfs_file_ref(VfsFile* file) {
+    UINT64 flags = arch_irq_save();
+    file->refs++;
+    arch_irq_restore(flags);
+}
+
 int vfs_close(VfsFile* file) {
     if (!file) return VFS_ERR_INVAL;
+    UINT64 flags = arch_irq_save();
+    UINT32 remaining = --file->refs;
+    arch_irq_restore(flags);
+    if (remaining) return VFS_OK;
     VfsNode* node = file->node;
     file->node = 0;
     kfree(file);
@@ -603,9 +614,7 @@ int vfs_truncate(VfsFile* file, UINT64 new_size) {
 
     mutex_lock(&file->lock);
     int rc = file->node->ops->truncate(file->node, new_size);
-    if (rc == VFS_OK && file->offset > new_size) {
-        file->offset = new_size;
-    }
+    // ftruncate changes file size without moving the open file offset.
     mutex_unlock(&file->lock);
     return rc;
 }

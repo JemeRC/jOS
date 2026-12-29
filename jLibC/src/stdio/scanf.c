@@ -113,7 +113,7 @@ static void store_unsigned(va_list* ap, ScanLen len, uintmax_t val) {
         case SLEN_L:  *va_arg(*ap, unsigned long*)      = (unsigned long)val;      break;
         case SLEN_LL: *va_arg(*ap, unsigned long long*) = (unsigned long long)val; break;
         case SLEN_Z:  *va_arg(*ap, size_t*)             = (size_t)val;             break;
-        case SLEN_T:  *va_arg(*ap, ptrdiff_t*)          = (ptrdiff_t)val;          break;
+        case SLEN_T:  *va_arg(*ap, size_t*)             = (size_t)val;             break;
         case SLEN_J:  *va_arg(*ap, uintmax_t*)          = val;                     break;
         default:      *va_arg(*ap, unsigned int*)       = (unsigned int)val;       break;
     }
@@ -247,6 +247,7 @@ static int scan_core(ScanSource* s, const char* fmt, va_list ap_in) {
         }
 
         if (conv == 'n') {
+            matched = 1;
             if (!suppress) {
                 store_signed(&ap, len, (intmax_t)s->consumed);
             }
@@ -342,6 +343,11 @@ static int scan_core(ScanSource* s, const char* fmt, va_list ap_in) {
                 }
                 if (!in_scanset(map, (unsigned char)ch)) {
                     src_unget(s, ch);
+                    // A nonmatching byte is a matching failure, not EOF.
+                    if (readn == 0U) {
+                        va_end(ap);
+                        return assigned;
+                    }
                     break;
                 }
                 if (dst != NULL) {

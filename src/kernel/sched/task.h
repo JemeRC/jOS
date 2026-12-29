@@ -69,6 +69,7 @@ struct Task {
     UINT64          switches;           // Diagnostic count of times scheduled in
     int             exit_code;          // Status passed to task_exit_code()
 
+    UINT8 fd_flags[TASK_MAX_FDS];        // Per descriptor, even after dup.
     struct VfsFile* fds[TASK_MAX_FDS];  // Per-task open VFS file descriptor table
 
     Task*           wait_next;          // Next blocked task in WaitQueue FIFO
@@ -117,6 +118,7 @@ void   sched_dump_tasks(void);
 // ---- Per-task VFS file descriptor helpers ----
 int             task_fd_init_stdio(Task* t);
 // Returns the new descriptor, or a negative VFS error.
+int             task_fd_dup(Task* t, int src, int dst, int exact);
 int             task_fd_open(Task* t, const char* path, UINT32 flags);
 struct VfsFile* task_fd_get(Task* t, int fd);
 int             task_fd_close(Task* t, int fd);

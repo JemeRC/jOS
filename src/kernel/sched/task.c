@@ -361,6 +361,27 @@ struct VfsFile* task_fd_get(Task* t, int fd) {
     return f;
 }
 
+int task_fd_dup(Task* t, int src, int dst, int exact) {
+    if (!t || t != g_current) return SYS_ERR_INVAL;
+    VfsFile* file = task_fd_get(t, src);
+    if (!file) return SYS_ERR_BADF;
+    if (dst < 0 || (UINT32)dst >= TASK_MAX_FDS)
+        return exact ? SYS_ERR_BADF : SYS_ERR_INVAL;
+    if (exact && src == dst) return dst;
+
+    // As in task_fd_open, only this task can change its descriptor table.
+    if (!exact) {
+        while ((UINT32)dst < TASK_MAX_FDS && t->fds[dst]) dst++;
+        if ((UINT32)dst == TASK_MAX_FDS) return SYS_ERR_MFILE;
+    }
+    VfsFile* replaced = t->fds[dst];
+    vfs_file_ref(file);
+    t->fds[dst] = file;
+    t->fd_flags[dst] = 0;
+    if (replaced) vfs_close(replaced);
+    return dst;
+}
+
 int task_fd_close(Task* t, int fd) {
     if (!t || fd < 0 || (UINT32)fd >= TASK_MAX_FDS) return VFS_ERR_INVAL;
 
@@ -371,6 +392,7 @@ int task_fd_close(Task* t, int fd) {
         return VFS_ERR_NOENT;
     }
     t->fds[fd] = 0;
+    t->fd_flags[fd] = 0;
     arch_irq_restore(flags);
 
     return vfs_close(f);
@@ -387,6 +409,7 @@ void task_fd_close_all(Task* t) {
         if (t->fds[i] != 0) {
             to_close[count++] = t->fds[i];
             t->fds[i]         = 0;
+            t->fd_flags[i]    = 0;
         }
     }
     arch_irq_restore(flags);
@@ -563,8 +586,10 @@ void task_exit_code(int code) {
     arch_disable_interrupts();
     // A departed parent can no longer collect its children's statuses.
     for (UINT32 i = 2U; i < SCHED_MAX_TASKS; i++) {
-        if (g_tasks[i].used && g_tasks[i].parent_id == g_current->id)
+        if (g_tasks[i].used && g_tasks[i].parent_id == g_current->id) {
             g_tasks[i].detached = 1;
+            g_tasks[i].parent_id = 0;
+        }
     }
     g_current->exit_code = code;
     g_current->state     = TASK_DEAD;

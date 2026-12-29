@@ -129,12 +129,11 @@ void setbuf(FILE* restrict stream, char* restrict buf);
 // Must be called before the first I/O operation on stream. Returns 0 on success.
 int setvbuf(FILE* restrict stream, char* restrict buf, int mode, size_t size);
 
-// Removes a file or empty directory (backed by unlink() in jOS VFS).
+// Removes a file or empty directory.
 // Returns 0 on success, or -1 with errno set on error.
 int remove(const char* pathname);
 
-// Renames or moves a file/directory from oldpath to newpath.
-// Note: awaits kernel SYS_RENAME; returns -1 with errno = ENOSYS until wired.
+// Moves a regular file on the same filesystem without replacing a destination.
 int rename(const char* oldpath, const char* newpath);
 
 // Creates an anonymous temporary file opened for binary update ("wb+").

@@ -31,8 +31,8 @@ endif
 
 COMPILER         = clang
 # GNU Make predefines AR=ar (origin "default"), so AR ?= llvm-ar is ignored.
-ifeq ($(origin AR),default)
-    ARCHIVER     = llvm-ar
+ifneq ($(filter default undefined,$(origin AR)),)
+    ARCHIVER     = $(if $(shell command -v llvm-ar),llvm-ar,ar)
 else
     ARCHIVER     = $(AR)
 endif
@@ -53,6 +53,7 @@ COMPILER_FLAGS_RISCV64 = $(USER_CFLAGS_riscv64) $(COMMON_CPPFLAGS) $(COMMON_CFLA
 HOST_SAN_FLAGS         = -fsanitize=address,undefined -fno-omit-frame-pointer -g
 HOST_LIB_FLAGS         = -std=c11 -fno-builtin -O1 -Wall -Wextra -Werror \
                          -I$(INCLUDE_DIR) -I$(SOURCE_DIR) \
+                         -I$(USER_SRC) -I$(USER_SRC)/../src/include \
                          -include $(TEST_DIR)/host_prefix.h $(HOST_SAN_FLAGS)
 HOST_RUNNER_FLAGS      = -std=c11 -O1 -Wall -Wextra -Werror $(HOST_SAN_FLAGS)
 
@@ -120,6 +121,7 @@ JLIBC_SRCS = \
 	$(SOURCE_DIR)/string/str_dup.c \
 	$(SOURCE_DIR)/string/str_ext.c \
 	$(SOURCE_DIR)/string/str_scan.c \
+	$(SOURCE_DIR)/unistd/stat.c \
 	$(SOURCE_DIR)/unistd/unistd.c
 
 LIB_X86_64      = $(BUILD_DIR)/x86_64/libc.a
@@ -129,6 +131,9 @@ LIB_RISCV64     = $(BUILD_DIR)/riscv64/libc.a
 LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS))
 LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS))
 LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS))
+
+# Changes to shared compiler settings must also rebuild existing objects.
+$(LIB_OBJS_X86_64) $(LIB_OBJS_AA64) $(LIB_OBJS_RISCV64): Makefile $(USER_SRC)/arch.mk
 
 # --- x86_64 ---
 x86_64: $(LIB_X86_64)
@@ -176,27 +181,22 @@ $(LIB_RISCV64): $(LIB_OBJS_RISCV64) archive-riscv64
 # ==============================================================================
 # HOST UNIT TEST RULES (ASan + UBSan)
 # ==============================================================================
-HOST_TEST_SRCS = \
-	$(SOURCE_DIR)/ctype/ctype.c \
-	$(SOURCE_DIR)/string/mem.c \
-	$(SOURCE_DIR)/string/str_core.c \
-	$(SOURCE_DIR)/string/str_scan.c \
-	$(SOURCE_DIR)/string/str_ext.c \
-	$(SOURCE_DIR)/string/str_dup.c \
-	$(SOURCE_DIR)/stdlib/strto.c \
-	$(SOURCE_DIR)/stdlib/algo.c \
-	$(SOURCE_DIR)/stdlib/alloc.c \
-	$(SOURCE_DIR)/stdio/printf.c \
-	$(SOURCE_DIR)/stdio/scanf.c
-
-HOST_TEST_OBJS       = $(patsubst $(SOURCE_DIR)/%.c,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_SRCS))
+HOST_TEST_SRCS = $(JLIBC_SRCS)
+HOST_TEST_OBJS = $(patsubst $(SOURCE_DIR)/%.c,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_SRCS)) \
+                 $(HOST_TEST_DIR)/test_runtime.o
 HOST_TEST_RUNNER_OBJ = $(HOST_TEST_DIR)/test_jlibc.o
 HOST_TEST_BIN        = $(HOST_TEST_DIR)/run_tests
+
+$(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ): Makefile
 
 test: $(HOST_TEST_BIN)
 	@$(HOST_TEST_BIN)
 
 $(HOST_TEST_DIR)/%.o: $(SOURCE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(HOST_LIB_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(HOST_TEST_DIR)/test_runtime.o: $(TEST_DIR)/test_runtime.c
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(HOST_LIB_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
@@ -206,7 +206,7 @@ $(HOST_TEST_RUNNER_OBJ): $(TEST_DIR)/test_jlibc.c
 
 $(HOST_TEST_BIN): $(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ)
 	@mkdir -p $(dir $@)
-	@$(COMPILER) $(HOST_SAN_FLAGS) -o $@ $(filter %.o,$^)
+	@$(COMPILER) $(HOST_SAN_FLAGS) -no-pie -o $@ $(filter %.o,$^)
 
 # ==============================================================================
 # DEPENDENCY FILES

@@ -956,7 +956,8 @@ static void vfs_smoke_test(void) {
 // ==============================================================================
 
 static void cwd_test_child(void* arg) {
-    (void)arg;
+    if (syscall_dispatch_kernel(SYS_GETPPID, 0, 0, 0, 0, 0, 0) != (long)arg)
+        PANIC("CWD test: parent ID mismatch");
     char cwd[SYS_PATH_MAX];
     if (syscall_dispatch_kernel(SYS_GETCWD, (UINT64)cwd, sizeof(cwd), 0, 0, 0, 0) != 9 ||
         strcmp(cwd, "/cwd-test") ||
@@ -981,7 +982,7 @@ static void cwd_smoke_test(void) {
         syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"missing/..", 0, 0, 0, 0, 0) != SYS_ERR_NOENT)
         PANIC("CWD test: bounds, creation or directory validation failed");
 
-    int child = task_create("cwd_test", cwd_test_child, 0, 0);
+    int child = task_create("cwd_test", cwd_test_child, (void*)(UINT64)task_current()->id, 0);
     if (!task_join(child) ||
         syscall_dispatch_kernel(SYS_GETCWD, (UINT64)cwd, 10, 0, 0, 0, 0) != 9 ||
         strcmp(cwd, "/cwd-test") ||
@@ -989,6 +990,38 @@ static void cwd_smoke_test(void) {
         syscall_dispatch_kernel(SYS_UNLINK, (UINT64)"cwd-test", 0, 0, 0, 0, 0) != SYS_OK)
         PANIC("CWD test: isolation or cleanup failed");
     kprintf("[OK] CWD smoke test passed\n");
+}
+
+// Exercise a real shared open file description, including replacement and
+// independent descriptor flags. Leave the file size as the caller found it.
+static void descriptor_smoke_test(UINT64 fd, UINT64 size) {
+    long other = syscall_dispatch_kernel(SYS_OPEN, (UINT64)"/dev/null", SYS_O_RDONLY, 0, 0, 0, 0);
+    if (other < 0 ||
+        syscall_dispatch_kernel(SYS_FTRUNCATE, (UINT64)other, 2, 0, 0, 0, 0) != SYS_ERR_BADF ||
+        syscall_dispatch_kernel(SYS_FCNTL, fd, SYS_F_SETFD, SYS_FD_CLOEXEC, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_DUP2, fd, fd, 0, 0, 0, 0) != (long)fd ||
+        syscall_dispatch_kernel(SYS_DUP2, fd, (UINT64)other, 0, 0, 0, 0) != other ||
+        syscall_dispatch_kernel(SYS_FCNTL, (UINT64)other, SYS_F_GETFD, 0, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_FCNTL, fd, SYS_F_GETFD, 0, 0, 0, 0) != SYS_FD_CLOEXEC)
+        PANIC("SYSCALL test: descriptor flags or replacement failed");
+
+    long copy = syscall_dispatch_kernel(SYS_FCNTL, fd, SYS_F_DUPFD, 7, 0, 0, 0);
+    if (copy != 7 ||
+        syscall_dispatch_kernel(SYS_FCNTL, (UINT64)copy, SYS_F_SETFL, SYS_O_APPEND, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_FCNTL, fd, SYS_F_GETFL, 0, 0, 0, 0) != (SYS_O_RDWR | SYS_O_APPEND) ||
+        syscall_dispatch_kernel(SYS_SEEK, (UINT64)copy, 10, SYS_SEEK_SET, 0, 0, 0) != 10 ||
+        syscall_dispatch_kernel(SYS_CLOSE, (UINT64)copy, 0, 0, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_FTRUNCATE, (UINT64)other, 4, 0, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_CLOSE, (UINT64)other, 0, 0, 0, 0, 0) != 0 ||
+        syscall_dispatch_kernel(SYS_SEEK, fd, 0, SYS_SEEK_CUR, 0, 0, 0) != 10 ||
+        syscall_dispatch_kernel(SYS_SEEK, fd, 0, SYS_SEEK_END, 0, 0, 0) != 4 ||
+        syscall_dispatch_kernel(SYS_FTRUNCATE, fd, size, 0, 0, 0, 0) != 0)
+        PANIC("SYSCALL test: shared offset, status flags or truncate failed");
+
+    UINT8 byte = 1;
+    if (syscall_dispatch_kernel(SYS_READ, fd, (UINT64)&byte, 1, 0, 0, 0) != 1 || byte)
+        PANIC("SYSCALL test: extended bytes must be zero");
+    kprintf("[OK] Descriptor smoke test passed\n");
 }
 
 static void syscall_test_worker(void* arg) {
@@ -1082,6 +1115,7 @@ static void syscall_test_worker(void* arg) {
         st1.size != sizeof(wbuf) || st2.ino != st1.ino) {
         PANIC("SYSCALL test failed: SYS_STAT / SYS_FSTAT mismatch");
     }
+    descriptor_smoke_test((UINT64)fd, sizeof(wbuf));
 
     if (syscall_dispatch_kernel(SYS_CLOSE, (UINT64)fd, 0, 0, 0, 0, 0) != SYS_OK) {
         PANIC("SYSCALL test failed: SYS_CLOSE failed");

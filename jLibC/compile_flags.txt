@@ -1,8 +1,11 @@
--Isrc/include
--Isrc/boot/efi
+--target=x86_64-unknown-none-elf
+-std=c11
 -ffreestanding
--nostdlib
+-fno-builtin
 -mno-red-zone
--fshort-wchar
--target
-x86_64-w64-mingw32
+-mno-sse
+-mno-mmx
+-Iinclude
+-Isrc
+-I../user
+-I../src/include

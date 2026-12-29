@@ -111,23 +111,19 @@ int unlink(const char* pathname);
 int rmdir(const char* pathname);
 
 // Resizes the file at path to length bytes.
-// Note: awaits kernel SYS_TRUNCATE; returns -1 with errno = ENOSYS until wired.
 int truncate(const char* path, off_t length);
 
 // Resizes the open file descriptor fd to length bytes.
-// Note: awaits kernel SYS_FTRUNCATE; returns -1 with errno = ENOSYS until wired.
 int ftruncate(int fd, off_t length);
 
 // Flushes modified data/metadata for fd to backing storage.
-// Note: awaits persistent block storage; currently returns 0 on tmpfs or ENOSYS.
+// RAM-backed files need no flush. Devices return EINVAL.
 int fsync(int fd);
 
 // Duplicates oldfd onto the lowest free descriptor slot.
-// Note: awaits kernel SYS_DUP; returns -1 with errno = ENOSYS until wired.
 int dup(int oldfd);
 
 // Duplicates oldfd onto descriptor number newfd (closing newfd if open).
-// Note: awaits kernel SYS_DUP2; returns -1 with errno = ENOSYS until wired.
 int dup2(int oldfd, int newfd);
 
 // Creates a unidirectional pipe: pipefd[0] for reading, pipefd[1] for writing.
@@ -137,7 +133,7 @@ int pipe(int pipefd[2]);
 // Returns 1 if fd refers to an interactive console/terminal, else 0 with errno.
 int isatty(int fd);
 
-// Checks caller access permissions for pathname (mode is F_OK or R/W/X_OK mask).
+// Checks existence and validates the mode. jOS does not enforce permission bits.
 int access(const char* pathname, int mode);
 
 
@@ -146,11 +142,11 @@ int access(const char* pathname, int mode);
 // ==============================================================================
 
 // Copies the current working directory into buf (up to size bytes).
-// Note: awaits per-task cwd in kernel; currently returns "/" or ENOSYS.
+// A NULL buffer requests allocated storage. Use free() on the result.
 char* getcwd(char* buf, size_t size);
 
 // Changes the calling process's current working directory to path.
-// Note: awaits kernel SYS_CHDIR; returns -1 with errno = ENOSYS until wired.
+// Relative paths are resolved against the calling task's working directory.
 int chdir(const char* path);
 
 
@@ -165,7 +161,7 @@ JOS_JLIBC_NORETURN void _exit(int status);
 pid_t getpid(void);
 
 // Returns the parent process identifier.
-// Note: awaits parent tracking / SYS_GETPPID in kernel.
+// The boot task and orphaned tasks use parent ID 0.
 pid_t getppid(void);
 
 // Clones the calling process (returns 0 in child, child PID in parent, or -1).
@@ -181,7 +177,7 @@ int execv(const char* path, char* const argv[]);
 int execve(const char* pathname, char* const argv[], char* const envp[]);
 
 // Searches PATH for file and replaces the current process image.
-// Note: awaits kernel SYS_EXECVE and environment support.
+// Requires kernel SYS_EXECVE support.
 int execvp(const char* file, char* const argv[]);
 
 
