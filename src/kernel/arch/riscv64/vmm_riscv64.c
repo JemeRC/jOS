@@ -454,8 +454,8 @@ int vmm_arch_user_map_4kb(UINT64 user_root, UINT64 virt, UINT64 phys, UINT64 fla
     return 1;
 }
 
-int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
-                            UINT64* out_phys, int* out_writable) {
+static int user_walk(UINT64 user_root, UINT64 virt,
+                     UINT64* out_phys, int* out_writable, UINT64** leaf) {
     if (user_root == 0ULL) return 0;
     UINT64 user_limit = (g_satp_mode == RV_SATP_SV48) ? (1ULL << 47) : (1ULL << 38);
     if (virt >= user_limit) return 0;
@@ -472,6 +472,8 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
                 return 0;
             }
             UINT64 mask = (1ULL << shift) - 1ULL;
+            if (leaf && level != 0) return 0;
+            if (leaf) *leaf = &table[idx];
             if (out_phys) {
                 *out_phys = (RV_ADDR_FROM_PTE(pte) & ~mask) | (virt & mask);
             }
@@ -484,6 +486,20 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
         table = (UINT64*)(g_hhdm_offset + RV_ADDR_FROM_PTE(pte));
     }
     return 0;
+}
+
+int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
+                            UINT64* out_phys, int* out_writable) {
+    return user_walk(user_root, virt, out_phys, out_writable, 0);
+}
+
+UINT64 vmm_arch_user_unmap_4kb(UINT64 user_root, UINT64 virt) {
+    UINT64 phys, *leaf;
+    if ((virt & (PAGE_SIZE - 1ULL)) ||
+        !user_walk(user_root, virt, &phys, 0, &leaf)) return 0;
+    *leaf = 0;
+    if (g_active) tlb_flush_page(virt);
+    return phys;
 }
 
 void vmm_arch_activate_user(UINT64 user_root) {

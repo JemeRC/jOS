@@ -145,6 +145,10 @@ static const VfsOps g_dev_console_ops = {
     .release = devfs_release_noop
 };
 
+int devfs_is_console(const VfsNode* node) {
+    return node == &g_dev_console;
+}
+
 VfsNode* devfs_create_root(void) {
     if (!g_devfs_ready) {
         vfs_node_init(&g_dev_root,    DEVFS_INO_ROOT,    VFS_NODE_DIR, 0755U, &g_dev_root_ops,    0);

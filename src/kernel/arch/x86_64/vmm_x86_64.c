@@ -416,8 +416,8 @@ int vmm_arch_user_map_4kb(UINT64 user_root, UINT64 virt, UINT64 phys, UINT64 fla
     return 1;
 }
 
-int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
-                            UINT64* out_phys, int* out_writable) {
+static int user_walk(UINT64 user_root, UINT64 virt,
+                     UINT64* out_phys, int* out_writable, UINT64** leaf) {
     if (user_root == 0ULL || virt >= 0x0000800000000000ULL) return 0;
 
     UINT64 pml4_idx = (virt >> 39) & 0x1FFULL;
@@ -443,6 +443,7 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
     UINT64  e1 = pt[pt_idx];
     if ((e1 & req) != req) return 0;
 
+    if (leaf) *leaf = &pt[pt_idx];
     if (out_phys) {
         *out_phys = (e1 & X64_ADDR_MASK) | (virt & 0xFFFULL);
     }
@@ -451,6 +452,20 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
         *out_writable = (all_w != 0ULL) ? 1 : 0;
     }
     return 1;
+}
+
+int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
+                            UINT64* out_phys, int* out_writable) {
+    return user_walk(user_root, virt, out_phys, out_writable, 0);
+}
+
+UINT64 vmm_arch_user_unmap_4kb(UINT64 user_root, UINT64 virt) {
+    UINT64 phys, *leaf;
+    if ((virt & (PAGE_SIZE - 1ULL)) ||
+        !user_walk(user_root, virt, &phys, 0, &leaf)) return 0;
+    *leaf = 0;
+    if (g_active) invlpg(virt);
+    return phys;
 }
 
 void vmm_arch_activate_user(UINT64 user_root) {

@@ -30,4 +30,5 @@
 
 // jLibC currently implements only the single-byte C locale.
 #define MB_LEN_MAX 1
+#define PIPE_BUF 256
 #endif

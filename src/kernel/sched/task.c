@@ -14,6 +14,7 @@
 #include <mm/vmm.h>
 #include <mm/kheap.h>
 #include <fs/vfs.h>
+#include <fs/devfs.h>
 #include <lib/string.h>
 #include <lib/kprintf.h>
 #include <lib/panic.h>
@@ -302,6 +303,23 @@ int task_fd_init_stdio(Task* t) {
     }
     arch_irq_restore(flags);
 
+    // A user launch inherits only standard streams. In particular it must
+    // not inherit the shell's temporary pipe ends or saved descriptors.
+    if (g_current->as_root_phys && t != g_current) {
+        for (int i = 0; i < 3; i++) {
+            VfsFile* f = g_current->fds[i];
+            if (!f || (g_current->fd_flags[i] & SYS_FD_CLOEXEC)) continue;
+            if (i == 0 && t->background && devfs_is_console(f->node)) {
+                int rc = vfs_open("/dev/null", VFS_O_RDONLY, &t->fds[0]);
+                if (rc != VFS_OK) return rc;
+            } else {
+                vfs_file_ref(f);
+                t->fds[i] = f;
+            }
+        }
+        return VFS_OK;
+    }
+
     VfsFile* f_in  = 0;
     VfsFile* f_out = 0;
     VfsFile* f_err = 0;
@@ -503,7 +521,7 @@ static void user_task_trampoline(void* arg) {
 }
 
 int task_create_user(const char* name, UINT64 as_root_phys,
-                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, int background) {
+                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags) {
     if (!g_sched_ready || as_root_phys == 0ULL || user_entry == 0ULL || user_sp == 0ULL) {
         return -1;
     }
@@ -522,8 +540,10 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     // Hold in TASK_BLOCKED while opening stdio so the scheduler cannot run it
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
-    t->background   = background || g_current->background;
+    t->background   = (spawn_flags & SYS_SPAWN_BACKGROUND) || g_current->background;
+    t->pipeline     = (spawn_flags & SYS_SPAWN_PIPELINE) != 0;
     t->as_root_phys = as_root_phys;
+    t->user_brk     = SYS_HEAP_BASE;
     t->user_entry   = user_entry;
     t->user_sp      = user_sp;
     arch_irq_restore(flags);
@@ -639,6 +659,7 @@ int task_child_status(int tid) {
 // stack or release a process while it holds a filesystem lock.
 static void interrupt_locked(Task* t) {
     t->interrupted = 1;
+    if (t->pipe_wait && t->waiting_on) wq_wake_all_locked(t->waiting_on);
     if (t->state == TASK_SLEEPING) {
         t->state = TASK_READY;
         t->wake_ms = 0;
@@ -663,7 +684,17 @@ int task_interrupt_foreground(void) {
     // to the line editor. Otherwise interrupt the innermost waited command.
     Task* shell = g_tasks[0].waiting_child;
     Task* t = shell && shell->as_root_phys ? shell->waiting_child : 0;
-    while (t && t->waiting_child) t = t->waiting_child;
+    while (t && t->waiting_child && !t->pipeline) t = t->waiting_child;
+    if (t && t->pipeline && !t->background) {
+        for (UINT32 i = 2; i < SCHED_MAX_TASKS; i++) {
+            Task* p = &g_tasks[i];
+            if (!p->used || !p->pipeline || p->background || p->state == TASK_DEAD ||
+                p->parent_id != t->parent_id) continue;
+            for (; p && p->as_root_phys; p = p->waiting_child) interrupt_locked(p);
+        }
+        arch_irq_restore(flags);
+        return 1;
+    }
     int ok = t && t->as_root_phys && t->state != TASK_DEAD;
     if (ok) interrupt_locked(t);
     arch_irq_restore(flags);

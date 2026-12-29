@@ -509,8 +509,8 @@ int vmm_arch_user_map_4kb(UINT64 user_root, UINT64 virt, UINT64 phys, UINT64 fla
     return 1;
 }
 
-int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
-                            UINT64* out_phys, int* out_writable) {
+static int user_walk(UINT64 user_root, UINT64 virt,
+                     UINT64* out_phys, int* out_writable, UINT64** leaf) {
     if (user_root == 0ULL || virt >= 0x0001000000000000ULL) return 0;
 
     UINT64 l0_idx = (virt >> 39) & 0x1FFULL;
@@ -531,6 +531,7 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
     // ARMv8 AP[2:1] (bits [7:6]): AP[1]==1 grants EL0 access; AP[2]==0 allows write.
     if ((d3 & (1ULL << 6)) == 0ULL) return 0;
 
+    if (leaf) *leaf = &l3[l3_idx];
     if (out_phys) {
         *out_phys = (d3 & AA64_ADDR_MASK) | (virt & 0xFFFULL);
     }
@@ -538,6 +539,20 @@ int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
         *out_writable = ((d3 & (1ULL << 7)) == 0ULL) ? 1 : 0;
     }
     return 1;
+}
+
+int vmm_arch_user_translate(UINT64 user_root, UINT64 virt,
+                            UINT64* out_phys, int* out_writable) {
+    return user_walk(user_root, virt, out_phys, out_writable, 0);
+}
+
+UINT64 vmm_arch_user_unmap_4kb(UINT64 user_root, UINT64 virt) {
+    UINT64 phys, *leaf;
+    if ((virt & (PAGE_SIZE - 1ULL)) ||
+        !user_walk(user_root, virt, &phys, 0, &leaf)) return 0;
+    *leaf = 0;
+    if (g_active) tlb_flush_page(virt);
+    return phys;
 }
 
 void vmm_arch_activate_user(UINT64 user_root) {

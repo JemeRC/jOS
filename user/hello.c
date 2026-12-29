@@ -12,6 +12,8 @@ static int g_data_val = 40;
 static int g_bss_val;
 static char g_rbuf[64];
 
+int alpha_v_smoke(void);
+
 int main(int argc, char** argv) {
     if (g_data_val != 40) return 10;
     if (g_bss_val != 0)   return 11;
@@ -63,5 +65,8 @@ int main(int argc, char** argv) {
     if (sys_unlink("/elftest/msg.txt") != SYS_OK) return 28;
     if (sys_unlink("/elftest") != SYS_OK)         return 29;
 
+    int result = alpha_v_smoke();
+    if (result) return result;
+    u_puts("[OK] Alpha V user heap and pipe tests passed\n");
     return g_data_val + g_bss_val; // 100
 }

@@ -140,8 +140,8 @@ int sh_builtin(int argc, char** argv) {
             u_puts(sh_builtins[i]);
         }
         u_puts("\nprograms: hello echo ls cat sleep sh\n"
-               "Use quotes, $NAME, ; and &. Tab completes, arrows edit, Ctrl+C interrupts.\n"
-               "Try: mkdir demo; cd demo; touch file; ls\n");
+               "Use quotes, $NAME, ;, &, |, <, > and >>. Tab completes, arrows edit, Ctrl+C interrupts.\n"
+               "Try: echo hello | cat > message; cat < message\n");
     } else if (!u_strcmp(op, "pwd")) {
         u_puts(sh_cwd);
         u_puts("\n");

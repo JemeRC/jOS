@@ -71,6 +71,7 @@ extern int    j_strerror_r(int errnum, char* buf, size_t buflen);
 extern char*  j_strdup(const char* s);
 extern char*  j_strndup(const char* s, size_t n);
 
+extern void* j_sbrk(intptr_t increment);
 extern void* j_malloc(size_t size);
 extern void* j_calloc(size_t nmemb, size_t size);
 extern void* j_realloc(void* ptr, size_t size);
@@ -195,6 +196,19 @@ static int test_string(void) {
 
 static int test_alloc(void) {
     CHECK(j_malloc(0) == NULL, "malloc(0)");
+    uintptr_t base = (uintptr_t)j_sbrk(0);
+    unsigned char* large = j_malloc(131072);
+    CHECK(large && (uintptr_t)j_sbrk(0) >= base + 131072, "heap grows beyond 64 KiB");
+    large[0] = 17;
+    large[131071] = 42;
+    unsigned char* grown = j_realloc(large, 2097152);
+    CHECK(grown && grown[0] == 17 && grown[131071] == 42, "heap growth retains data");
+    uintptr_t peak = (uintptr_t)j_sbrk(0);
+    CHECK(!j_realloc(grown, 8388608) && grown[0] == 17 &&
+          (uintptr_t)j_sbrk(0) == peak, "failed realloc preserves heap");
+    CHECK(j_sbrk(-4096) == (void*)-1, "raw shrink cannot unmap allocator state");
+    j_free(grown);
+    CHECK((uintptr_t)j_sbrk(0) < peak, "unused pages returned");
     g_j_errno = 0;
     CHECK(j_calloc(SIZE_MAX / 2U + 1U, 2U) == NULL && g_j_errno == J_ENOMEM,
           "calloc overflow");

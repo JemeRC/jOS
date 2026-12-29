@@ -12,6 +12,7 @@ static int export_stat(long rc, const SysStat* in, struct stat* out) {
     switch (in->type) {
         case SYS_NODE_FILE: type = S_IFREG; break;
         case SYS_NODE_DIR:  type = S_IFDIR; break;
+        case SYS_NODE_PIPE: type = S_IFIFO; break;
         case SYS_NODE_DEV:  type = S_IFCHR; break;
         default: errno = EIO; return -1;
     }

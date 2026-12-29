@@ -20,6 +20,8 @@ struct stat {
 #define S_IFMT   0170000U
 #define S_IFREG  0100000U
 #define S_IFDIR  0040000U
+#define S_IFIFO  0010000U
+#define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
 #define S_IFCHR  0020000U
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)

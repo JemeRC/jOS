@@ -2,7 +2,9 @@
 
 jOS is an educational, bare-metal operating system written in C and assembly. It follows the path from firmware to an interactive shell on x86-64, AArch64 and RV64. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-The tested baseline is **Alpha IV**. Development on `master` adds per-task working directories, an expanded shell and the [jLibC project](jLibC/README.md). The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 programs in user mode. The default prompt runs [the user shell](user/sh.c) as `/bin/sh`. [jShell](src/kernel/shell/jShell.c) provides a recovery console inside the kernel.
+**Alpha V** brings per-process working directories, environment variables, job control, pipelines, file redirection and a dynamic heap to the [user programs](user/). The [jLibC library](jLibC/README.md) provides buffered I/O, allocation, file and process APIs.
+
+The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 programs in user mode. The default prompt runs [the user shell](user/sh.c) as `/bin/sh`. [jShell](src/kernel/shell/jShell.c) provides a recovery console inside the kernel.
 
 ## First boot in QEMU
 
@@ -16,7 +18,7 @@ make run-bios-64
 
 The run target opens a QEMU window. Watch the terminal for serial output. The kernel runs its smoke tests automatically before starting the shell.
 
-An intentional test named `u_fault` prints a `[USER FAULT]` line. Look for the subsequent `[OK] User-mode smoke test passed` and `[OK] ELF64 smoke test passed` messages. The ELF64 test expects `/bin/hello` to exit with **100**. A successful boot ends at this prompt.
+An intentional test named `u_fault` prints a `[USER FAULT]` line. Look for the subsequent `[OK] User-mode smoke test passed` and `[OK] ELF64 smoke test passed` messages. The [Alpha V user test](user/alpha_v.c) checks heap growth, page reuse and pipe behavior. Look for `[OK] Alpha V user heap and pipe tests passed`. The ELF64 test expects `/bin/hello` to exit with **100**. A successful boot ends at this prompt.
 
 ```text
 jOS user shell (/bin/sh) - type 'help' for commands.
@@ -44,12 +46,29 @@ export PATH=/bin
 | Navigate | `cd` goes to `$HOME`, `cd -` returns to the previous directory, and `pwd` prints the absolute path. Paths accept `.`, `..` and repeated slashes. |
 | Manage files | `mkdir`, `touch`, `rm`, `rmdir`, `cp` and `mv`. Supply a new destination filename for `cp` and `mv`. Both operate on regular files and refuse to overwrite a file. |
 | Run programs | Names are looked up in `PATH` (initially `/bin`). A name containing `/` runs directly. Use `;` to separate commands. |
+| Redirect files | `<` reads from a file, `>` creates or truncates a file, and `>>` appends. Quote filenames that contain spaces or operators. |
 | Inspect the system | `help`, `pid`, `ps`, `uname`, `uptime`, `free` and `clear`. |
 | Use variables | `env`, `export NAME=value` and `unset NAME`. Single quotes preserve literal text. Double quotes allow `$NAME`, `$?` (last status) and `$$` (shell PID). The shell maintains `PWD` and `OLDPWD`. |
 | Edit a command | Left, Right, Home, End, Backspace and Delete edit the line. Up and Down recall up to 16 lines. `history` lists them. Tab completes commands and paths at the end of an unquoted word. |
 | Manage jobs | `sleep 30 &` starts a background task and prints its PID. Use `jobs`, `kill <pid>` or `wait [pid]`. Ctrl+C cancels the input line or interrupts the foreground program with status 130. |
 
-The shell accepts 255 bytes per line and up to 16 words per command, including the program name. Each expanded word can contain up to 127 bytes. Only external commands can run in the background. Up to 16 jobs share the console for output and read standard input from `/dev/null`. Pipes and redirection are still pending. Files live in RAM and disappear on reboot.
+### Pipelines and redirection
+
+Use `|` to connect a command's standard output to the next command's standard input. Each stage runs concurrently. `cat` reads standard input when given no filename or when a filename is `-`. This example creates a log, appends the current directory and reads both lines back.
+
+```text
+echo "Alpha V" | cat >log
+pwd >>log
+cat <log | cat
+rm log
+```
+
+An explicit file redirection overrides the pipe for that stream. The last stage sets `$?`. Ctrl+C interrupts the foreground pipeline and sets status 130. A builtin in a pipeline runs in a separate shell, so `cd /bin | cat` leaves the current directory unchanged.
+
+- The shell accepts 255 bytes per line, up to 6 stages per pipeline and 16 words per command. Each expanded word can contain up to 127 bytes. A piped builtin reserves two of the 16 words for `sh -b`.
+- Run `jobs`, `wait`, `kill`, `history` and `exit` outside pipelines. `ps` and `clear` write directly to the console and cannot send output to a file or pipe.
+- Only external commands can run in the background. Each stage occupies one of 16 job slots and has its own PID. A background command reads from `/dev/null` unless it has an input file or pipe.
+- Files live in RAM and disappear on reboot.
 
 ### Recovery console
 
@@ -100,7 +119,7 @@ The two direct-boot `virt` targets load a stage-two ELF and place a FAT image in
 ### Rebuilding and debugging
 
 - **Incremental builds** track headers, linker scripts and embedded ELF files. Run `make clean` once if you have objects from the old build system. Then use commands such as `make -j4 bios-64`. Cleaning removes `build/` and keeps `debug/`.
-- **To check both prompts**, run `make check-shell` with Python 3 and QEMU installed. The [serial test](tests/shell_smoke.py) checks working directories, file operations, command lookup, line editing, job control and the transition to jShell after `exit`.
+- **To check both prompts**, run `make check-shell` with Python 3 and QEMU installed. The [serial test](tests/shell_smoke.py) checks heap and pipe test results, working directories, file operations, command lookup, redirection, binary transfers through pipelines, line editing, job control and the transition to jShell after `exit`.
 - **For interrupt and reset traces**, use a debug target. For example, `make debug-bios-64` writes `debug/qemu_debug_64.log`. Debug targets pass `-no-reboot -no-shutdown` to QEMU and keep serial output in the terminal.
 - **If UEFI firmware detection fails**, replace the paths below with the firmware files installed on your host. Choose the command for your target.
 

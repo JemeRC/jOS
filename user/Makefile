@@ -33,7 +33,7 @@ USER_JLIBC_FLAGS    := -I$(JLIBC_DIR)/include -ffunction-sections -fdata-section
 USER_LDFLAGS_COMMON := --gc-sections
 
 PROGS := hello echo ls cat sleep sh
-SH_MODULES := editor parser builtins
+SH_MODULES := editor parser builtins pipeline
 
 USER_ARCHES := x86_64 aarch64 riscv64
 USER_LDFLAGS_riscv64 = --no-relax
@@ -53,6 +53,8 @@ $(OUT_DIR)/$(1)/crt0.o: $(USER_SRC)/crt0.S
 $(OUT_DIR)/$(1)/%.o: $(USER_SRC)/%.c
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) $$(USER_JLIBC_FLAGS) -MMD -MP -c $$< -o $$@
+
+$(OUT_DIR)/$(1)/hello.elf: $(OUT_DIR)/$(1)/alpha_v.o
 
 $(OUT_DIR)/$(1)/sh.elf: $(addprefix $(OUT_DIR)/$(1)/shell/,$(addsuffix .o,$(SH_MODULES)))
 

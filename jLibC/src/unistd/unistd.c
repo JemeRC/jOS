@@ -122,7 +122,7 @@ int fsync(int fd) {
     SysStat st;
     long rc = sys_fstat(fd, &st);
     if (rc < 0) return (int)__jlibc_fail(rc);
-    if (st.type == SYS_NODE_DEV) {
+    if (st.type == SYS_NODE_DEV || st.type == SYS_NODE_PIPE) {
         errno = EINVAL;
         return -1;
     }
@@ -139,10 +139,8 @@ int dup2(int oldfd, int newfd) {
 }
 
 int pipe(int pipefd[2]) {
-    // Awaits kernel SYS_PIPE support.
-    (void)pipefd;
-    errno = ENOSYS;
-    return -1;
+    long rc = sys_pipe(pipefd);
+    return rc < 0 ? (int)__jlibc_fail(rc) : 0;
 }
 
 int isatty(int fd) {
@@ -288,18 +286,4 @@ int usleep(unsigned int usec) {
         if (rc < 0) return (int)__jlibc_fail(rc);
     }
     return 0;
-}
-
-void* sbrk(intptr_t increment) {
-    // Awaits kernel SYS_BRK / VMA growth support.
-    (void)increment;
-    errno = ENOSYS;
-    return (void*)(intptr_t)(-1);
-}
-
-int brk(void* addr) {
-    // Awaits kernel SYS_BRK / VMA growth support.
-    (void)addr;
-    errno = ENOSYS;
-    return -1;
 }

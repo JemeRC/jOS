@@ -521,7 +521,7 @@ long vfs_read(VfsFile* file, void* buf, UINT64 len) {
     if (!file->node->ops || !file->node->ops->read) return VFS_ERR_NOSYS;
 
     // Never hold file->lock across device reads (e.g. blocking /dev/console).
-    if (file->node->type == VFS_NODE_DEV) {
+    if (file->node->type == VFS_NODE_DEV || file->node->type == VFS_NODE_PIPE) {
         return file->node->ops->read(file->node, 0ULL, buf, len);
     }
 
@@ -542,7 +542,7 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
     if (!buf) return VFS_ERR_INVAL;
     if (!file->node->ops || !file->node->ops->write) return VFS_ERR_NOSYS;
 
-    if (file->node->type == VFS_NODE_DEV) {
+    if (file->node->type == VFS_NODE_DEV || file->node->type == VFS_NODE_PIPE) {
         return file->node->ops->write(file->node, 0ULL, buf, len);
     }
 
@@ -563,6 +563,7 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
 
 int vfs_seek(VfsFile* file, long offset, int whence, UINT64* out_pos) {
     if (!file || !file->node) return VFS_ERR_INVAL;
+    if (file->node->type == VFS_NODE_PIPE) return VFS_ERR_SPIPE;
     if (file->node->type != VFS_NODE_FILE) return VFS_ERR_INVAL;
     if (offset == (-VFS_INT64_MAX - 1LL)) return VFS_ERR_INVAL;
 

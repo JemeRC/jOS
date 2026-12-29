@@ -167,6 +167,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/drivers/input.c \
 	$(SOURCE_DIR)/kernel/shell/jShell.c \
 	$(SOURCE_DIR)/kernel/fs/vfs.c \
+	$(SOURCE_DIR)/kernel/fs/pipe.c \
 	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
 	$(SOURCE_DIR)/kernel/fs/devfs.c \
 	$(SOURCE_DIR)/kernel/syscall/syscall.c \

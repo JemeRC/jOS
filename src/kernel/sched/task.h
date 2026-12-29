@@ -49,6 +49,8 @@ struct Task {
     SysEnvVar       env[SYS_ENV_MAX];
     int             background;         // No access to interactive input
     int             interrupted;        // Delivered only at a user return boundary
+    int             pipeline;           // Member of a multi-command pipeline
+    int             pipe_wait;          // Interruptible pipe wait, with IRQs masked
     Task*           waiting_child;
     int             detached;           // Reclaim on exit without waiting for join
 
@@ -58,6 +60,7 @@ struct Task {
     UINT64          kstack_top;         // Top of kernel stack (for Ring3/EL0/U-mode traps)
 
     UINT64          as_root_phys;       // Isolated user page-table root (0 = kernel)
+    UINT64          user_brk;           // First byte past the process heap
     UINT64          user_entry;         // Initial Ring 3 / EL0 / U-mode PC
     UINT64          user_sp;            // Initial Ring 3 / EL0 / U-mode SP
 
@@ -85,7 +88,7 @@ int    sched_is_ready(void);
 int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_user(const char* name, UINT64 as_root_phys,
-                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, int background);
+                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags);
 
 extern void arch_enter_user_mode(UINT64 entry, UINT64 user_sp, UINT64 kstack_top);
 

@@ -100,11 +100,11 @@ static void scan_dir(Matches* m, const char* dir, int commands) {
 static void complete(Line* l) {
     if (l->pos != l->len) return;
     UINT32 start = l->pos;
-    while (start && l->text[start - 1] != ' ' && l->text[start - 1] != ';' &&
-           l->text[start - 1] != '&') start--;
+    while (start && !sh_separator(l->text[start - 1])) start--;
     UINT32 before = start;
     while (before && l->text[before - 1] == ' ') before--;
-    int command = !before || l->text[before - 1] == ';' || l->text[before - 1] == '&';
+    char previous = before ? l->text[before - 1] : 0;
+    int command = !before || previous == ';' || previous == '&' || previous == '|';
     UINT32 base = l->pos;
     while (base > start && l->text[base - 1] != '/') base--;
     Matches m;

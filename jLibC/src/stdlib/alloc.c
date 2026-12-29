@@ -5,10 +5,13 @@
 // Description: Doubly-linked physical block allocator with block splitting,
 //              bidirectional coalescing, overflow-checked calloc(), in-place
 //              realloc() shrink/grow, and arbitrary power-of-two aligned_alloc().
-//              Backed by a static .bss arena until kernel SYS_BRK/mmap lands.
+//              Uses page-backed storage requested from the per-task program break.
 // ==============================================================================
 
 #include <stdlib.h>
+#include <unistd.h>
+#include <internal/syscalls.h>
+#include <internal/errno_internal.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -18,10 +21,7 @@
 // 0. ARENA CONFIGURATION & BLOCK METADATA
 // ==============================================================================
 
-#ifndef JLIBC_HEAP_ARENA_SIZE
-#define JLIBC_HEAP_ARENA_SIZE (64U * 1024U)
-#endif
-
+#define HEAP_PAGE 4096U
 #define HEAP_ALIGN 16U
 
 #define ALLOC_MAGIC_FREE    0x4A46524545303000ULL
@@ -41,11 +41,9 @@ _Static_assert((sizeof(BlockHeader) % HEAP_ALIGN) == 0U,
                "BlockHeader size must remain a multiple of HEAP_ALIGN");
 _Static_assert(sizeof(uintptr_t) >= 4U, "Unexpected pointer width");
 
-static _Alignas(HEAP_ALIGN) unsigned char g_heap_arena[JLIBC_HEAP_ARENA_SIZE];
 static BlockHeader* g_heap_head  = NULL;
 static uintptr_t    g_arena_low  = 0U;
 static uintptr_t    g_arena_high = 0U;
-static int          g_heap_ready = 0;
 
 
 // ==============================================================================
@@ -59,28 +57,57 @@ static size_t align_up_size(size_t n) {
     return (n + (HEAP_ALIGN - 1U)) & ~(size_t)(HEAP_ALIGN - 1U);
 }
 
-static void heap_init(void) {
-    if (g_heap_ready) {
-        return;
+// Only the allocator may release pages containing its block list.
+int brk(void* addr) {
+    if (!addr || (uintptr_t)addr < g_arena_high) {
+        errno = ENOMEM;
+        return -1;
     }
-    g_heap_ready = 1;
+    long rc = sys_brk((uintptr_t)addr);
+    return rc < 0 ? (int)__jlibc_fail(rc) : 0;
+}
 
-    uintptr_t raw_start = (uintptr_t)g_heap_arena;
-    uintptr_t raw_end   = raw_start + sizeof(g_heap_arena);
-    uintptr_t start     = (raw_start + (HEAP_ALIGN - 1U)) & ~(uintptr_t)(HEAP_ALIGN - 1U);
-    uintptr_t end       = raw_end & ~(uintptr_t)(HEAP_ALIGN - 1U);
-
-    if (end <= start || (end - start) <= (sizeof(BlockHeader) + HEAP_ALIGN)) {
-        return;
+void* sbrk(intptr_t increment) {
+    long rc = sys_brk(0);
+    if (rc < 0) {
+        __jlibc_fail(rc);
+        return (void*)-1;
     }
+    uintptr_t old = (uintptr_t)rc;
+    uintptr_t next = old + (uintptr_t)increment;
+    if ((increment > 0 && next < old) || (increment < 0 && next > old)) {
+        errno = ENOMEM;
+        return (void*)-1;
+    }
+    if (increment && brk((void*)next) < 0) return (void*)-1;
+    return (void*)old;
+}
 
-    g_arena_low       = start;
-    g_arena_high      = end;
-    g_heap_head       = (BlockHeader*)start;
-    g_heap_head->size = (size_t)(end - start) - sizeof(BlockHeader);
-    g_heap_head->prev = NULL;
-    g_heap_head->next = NULL;
-    g_heap_head->magic = ALLOC_MAGIC_FREE;
+// Extend a free tail, or create one immediately after the final live block.
+static BlockHeader* grow_heap(BlockHeader* last, size_t need) {
+    uintptr_t current = (uintptr_t)sbrk(0);
+    if (current == UINTPTR_MAX || (last && current != g_arena_high)) return NULL;
+    int reuse = last && last->magic == ALLOC_MAGIC_FREE;
+    uintptr_t start = reuse ? (uintptr_t)last : align_up_size(current);
+    if (!start || start > UINTPTR_MAX - sizeof(BlockHeader) - (HEAP_PAGE - 1U) ||
+        need > UINTPTR_MAX - start - sizeof(BlockHeader) - (HEAP_PAGE - 1U)) return NULL;
+    uintptr_t end = (start + sizeof(BlockHeader) + need + HEAP_PAGE - 1U)
+                    & ~(uintptr_t)(HEAP_PAGE - 1U);
+    if (end <= current || brk((void*)end) < 0) return NULL;
+    BlockHeader* block = (BlockHeader*)start;
+    if (!reuse) {
+        block->prev = last;
+        block->next = NULL;
+        block->magic = ALLOC_MAGIC_FREE;
+        if (last) last->next = block;
+        else {
+            g_heap_head = block;
+            g_arena_low = start;
+        }
+    }
+    g_arena_high = end;
+    block->size = end - start - sizeof(BlockHeader);
+    return block;
 }
 
 static BlockHeader* split_block(BlockHeader* blk, size_t need) {
@@ -141,7 +168,7 @@ static BlockHeader* header_from_direct_ptr(void* ptr) {
 
 static BlockHeader* resolve_block(void* ptr, int* out_is_aligned) {
     *out_is_aligned = 0;
-    if (ptr == NULL || !g_heap_ready || g_heap_head == NULL) {
+    if (ptr == NULL || g_heap_head == NULL) {
         return NULL;
     }
 
@@ -181,24 +208,26 @@ void* malloc(size_t size) {
         return NULL;
     }
 
-    heap_init();
     size_t need = align_up_size(size);
     if (need == 0U) {
         errno = ENOMEM;
         return NULL;
     }
 
-    for (BlockHeader* cur = g_heap_head; cur != NULL; cur = cur->next) {
-        if (cur->magic != ALLOC_MAGIC_FREE || cur->size < need) {
-            continue;
-        }
-        (void)split_block(cur, need);
-        cur->magic = ALLOC_MAGIC_DIRECT;
-        return (void*)(cur + 1);
+    BlockHeader* last = NULL;
+    BlockHeader* cur = g_heap_head;
+    while (cur && (cur->magic != ALLOC_MAGIC_FREE || cur->size < need)) {
+        last = cur;
+        cur = cur->next;
     }
-
-    errno = ENOMEM;
-    return NULL;
+    if (!cur) cur = grow_heap(last, need);
+    if (!cur) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    (void)split_block(cur, need);
+    cur->magic = ALLOC_MAGIC_DIRECT;
+    return (void*)(cur + 1);
 }
 
 void* calloc(size_t nmemb, size_t size) {
@@ -271,7 +300,17 @@ void free(void* ptr) {
     }
 
     hdr->magic = ALLOC_MAGIC_FREE;
+    BlockHeader* tail = hdr->prev && hdr->prev->magic == ALLOC_MAGIC_FREE
+                      ? hdr->prev : hdr;
     coalesce_block(hdr);
+    // Keep a small reusable tail. Return whole, unused pages to the kernel.
+    if (!tail->next && tail->size >= HEAP_PAGE && (uintptr_t)sbrk(0) == g_arena_high) {
+        size_t release = (tail->size / HEAP_PAGE) * HEAP_PAGE;
+        if (sys_brk(g_arena_high - release) >= 0) {
+            g_arena_high -= release;
+            tail->size -= release;
+        }
+    }
 }
 
 void* realloc(void* ptr, size_t size) {
@@ -317,6 +356,24 @@ void* realloc(void* ptr, size_t size) {
             coalesce_block(tail);
         }
         return ptr;
+    }
+
+    // A final allocation can grow without briefly requiring two full copies.
+    BlockHeader* next = hdr->next;
+    if (!next || (!next->next && next->magic == ALLOC_MAGIC_FREE)) {
+        size_t available = g_arena_high - (uintptr_t)ptr;
+        if (available < need && need <= UINTPTR_MAX - g_arena_high - HEAP_PAGE &&
+            (uintptr_t)sbrk(0) == g_arena_high) {
+            uintptr_t end = ((uintptr_t)ptr + need + HEAP_PAGE - 1U)
+                            & ~(uintptr_t)(HEAP_PAGE - 1U);
+            if (brk((void*)end) == 0) {
+                g_arena_high = end;
+                hdr->next = NULL;
+                hdr->size = end - (uintptr_t)ptr;
+                (void)split_block(hdr, need);
+                return ptr;
+            }
+        }
     }
 
     // Attempt in-place expansion by absorbing an adjacent free successor block.

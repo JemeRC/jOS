@@ -57,7 +57,14 @@
 #define SYS_FCNTL            27U
 #define SYS_DUP2             28U
 #define SYS_GETPPID          29U
-#define SYS_COUNT            30U
+#define SYS_PIPE             30U  // (int fds[2])
+#define SYS_BRK              31U  // (new_break), zero queries the current break
+#define SYS_COUNT            32U
+
+// A private, initially empty user heap. Only committed pages consume frames.
+#define SYS_HEAP_BASE        0x02000000ULL
+#define SYS_HEAP_LIMIT       0x02400000ULL
+#define SYS_PIPE_BUF         256U
 
 #define SYS_F_DUPFD          0U
 #define SYS_F_GETFD          1U
@@ -68,6 +75,7 @@
 
 // Optional third arguments to SPAWN and WAIT. Zero preserves Alpha IV behavior.
 #define SYS_SPAWN_BACKGROUND 1U
+#define SYS_SPAWN_PIPELINE   2U   // Part of the foreground shell pipeline
 #define SYS_WAIT_NOHANG      1U   // WAIT returns zero if the child is still running
 
 #define SYS_ENV_MAX          12U
@@ -95,6 +103,8 @@ typedef struct SysEnvVar {
 #define SYS_ERR_BADF         -13
 #define SYS_ERR_MFILE        -14
 #define SYS_ERR_FAULT        -15
+#define SYS_ERR_PIPE         -16
+#define SYS_ERR_SPIPE        -17
 
 // Open flags (mirror VFS_O_*).
 #define SYS_O_RDONLY         (1U << 0)
@@ -116,6 +126,7 @@ typedef struct SysEnvVar {
 #define SYS_NODE_FILE        1U
 #define SYS_NODE_DIR         2U
 #define SYS_NODE_DEV         3U
+#define SYS_NODE_PIPE        4U
 
 typedef struct SysStat {
     UINT64 ino;

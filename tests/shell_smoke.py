@@ -38,7 +38,7 @@ def check_console(vm):
             return expect(prompt, *markers)
 
         expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
-               b"ELF64 smoke test passed",
+               b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
                b"jOS user shell (/bin/sh)")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
@@ -60,6 +60,31 @@ def check_console(vm):
         command(b'export WHO="two words"; echo "$WHO $PWD"', b"\ntwo words /demo\n", prompt=demo)
         command(b"export PATH=/demo:/bin; run found", b"\nfound\n", prompt=demo)
         command(b"rm run 'two words'; cd ..; rmdir demo")
+        command(b"echo first>msg; echo second >>msg; cat <msg", b"\nfirst\nsecond\n")
+        command(b'echo "a|b < c > d"|cat|cat >"two words"; cat "two words"', b"\na|b < c > d\n")
+        command(b"pwd >msg; cat msg", b"\n/\n")
+        command(b"pwd | cat", b"\n/\n")
+        command(b"echo completed|ca\t", b"\ncompleted\n")
+        command(b"cat<ms\t", b"\n/\n")
+        command(b"echo piped | cat | cat | cat | cat | cat", b"\npiped\n")
+        command(b"echo x | cat | cat | cat | cat | cat | cat", b"too many pipeline stages")
+        command(b"echo fromfile >msg | cat; cat <msg", b"\nfromfile\n")
+        output = command(b"echo ignored | cat <msg", b"\nfromfile\n")
+        if b"\nignored\n" in output:
+            raise RuntimeError("Pipe overrode explicit input redirection")
+        command(b"echo bad >msg >other", b"duplicate redirection")
+        command(b"cat msg", b"\nfromfile\n")
+        command(b"echo before >msg; echo after >msg |", b"missing pipeline command")
+        command(b"cat msg", b"\nbefore\n")
+        command(b"cat <missing", b"not found")
+        command(b"echo hello | nosuchcmd", b"not found")
+        command(b"echo ok >", b"missing redirection target")
+        command(b"echo recovered", b"\nrecovered\n")
+        # A writer must sleep and wake repeatedly for this binary transfer.
+        command(b"cat /bin/echo | cat | cat >run; ./run streamed", b"\nstreamed\n")
+        command(b"echo async | cat >msg & wait", b"cat done (0)")
+        command(b"cat <msg", b"\nasync\n")
+        command(b'rm msg run "two words"')
         command(b"echo ac\033[Db", b"\nabc\n")
         command(b"\033[A", b"\nabc\n")
         command(b"ech\tcompleted", b"\ncompleted\n")

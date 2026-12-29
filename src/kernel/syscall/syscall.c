@@ -30,7 +30,9 @@
 
 #include <exec/elf64.h>
 
-#define SYS_BOUNCE_SIZE 256U
+#define SYS_BOUNCE_SIZE SYS_PIPE_BUF
+_Static_assert(SYS_ERR_PIPE == VFS_ERR_PIPE && SYS_ERR_SPIPE == VFS_ERR_SPIPE &&
+               SYS_NODE_PIPE == VFS_NODE_PIPE, "pipe ABI mismatch");
 #define SYS_INT64_MAX   0x7FFFFFFFFFFFFFFFULL
 
 // Conservative lower-half user VA upper bound per architecture.
@@ -240,6 +242,37 @@ static void fill_sys_stat(SysStat* dst, const VfsStat* src) {
 // 1. INDIVIDUAL SYSCALL HANDLERS
 // ==============================================================================
 
+static void heap_release(Task* self, UINT64 begin, UINT64 end) {
+    for (UINT64 va = begin; va < end; va += PAGE_SIZE) {
+        UINT64 phys = vmm_arch_user_unmap_4kb(self->as_root_phys, va);
+        if (!phys) PANIC("Missing user heap mapping");
+        pmm_free_page(phys);
+    }
+}
+
+// One task owns each user root. Publish the new break only after all pages
+// have been mapped. An unsuccessful growth leaves the old heap intact.
+static long sys_brk(Task* self, UINT64 target) {
+    if (!self->as_root_phys) return SYS_ERR_INVAL;
+    if (!target) return (long)self->user_brk;
+    if (target < SYS_HEAP_BASE || target > SYS_HEAP_LIMIT) return SYS_ERR_NOMEM;
+
+    UINT64 old_end = (self->user_brk + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
+    UINT64 new_end = (target + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
+    for (UINT64 va = old_end; va < new_end; va += PAGE_SIZE) {
+        UINT64 phys = pmm_alloc_page_zero();
+        if (!phys || !vmm_arch_user_map_4kb(self->as_root_phys, va, phys,
+                                             VMM_FLAG_USER | VMM_FLAG_WRITE)) {
+            if (phys) pmm_free_page(phys);
+            heap_release(self, old_end, va);
+            return SYS_ERR_NOMEM;
+        }
+    }
+    if (new_end < old_end) heap_release(self, new_end, old_end);
+    self->user_brk = target;
+    return (long)target;
+}
+
 static long sys_write(Task* self, int fd, UINT64 buf_user, UINT64 len, int from_user) {
     VfsFile* f = task_fd_get(self, fd);
     if (!f) return SYS_ERR_BADF;
@@ -312,7 +345,7 @@ static long sys_read(Task* self, int fd, UINT64 buf_user, UINT64 len, int from_u
             return (total > 0ULL) ? (long)total : (long)rc;
         }
         total += (UINT64)n;
-        if ((UINT64)n < chunk) {
+        if (f->node->type == VFS_NODE_PIPE || (UINT64)n < chunk) {
             break;
         }
     }
@@ -385,6 +418,28 @@ static long sys_open(Task* self, UINT64 path_user, UINT32 flags, int from_user) 
     if (rc != SYS_OK) return rc;
 
     return task_fd_open(self, kpath, flags);
+}
+
+static long sys_pipe(Task* self, UINT64 pair, int from_user) {
+    int fd[2];
+    UINT32 count = 0;
+    if (!pair || check_output(pair, sizeof(fd), from_user) != SYS_OK) return SYS_ERR_FAULT;
+    for (UINT32 i = 0; i < TASK_MAX_FDS && count < 2; i++)
+        if (!self->fds[i]) fd[count++] = (int)i;
+    if (count < 2) return SYS_ERR_MFILE;
+
+    VfsFile *reader, *writer;
+    int rc = vfs_pipe(&reader, &writer);
+    if (rc != VFS_OK) return rc;
+    rc = copy_to_user(pair, fd, sizeof(fd), from_user);
+    if (rc != SYS_OK) {
+        vfs_close(reader);
+        vfs_close(writer);
+        return rc;
+    }
+    self->fds[fd[0]] = reader;
+    self->fds[fd[1]] = writer;
+    return SYS_OK;
 }
 
 static long sys_close(Task* self, int fd) {
@@ -514,7 +569,7 @@ static long sys_readdir(Task* self, int fd, UINT64 ent_user, int from_user) {
 }
 
 static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from_user) {
-    if (flags & ~(UINT64)SYS_SPAWN_BACKGROUND) return SYS_ERR_INVAL;
+    if (flags & ~(UINT64)(SYS_SPAWN_BACKGROUND | SYS_SPAWN_PIPELINE)) return SYS_ERR_INVAL;
     char kpath[SYS_PATH_MAX];
     int rc = resolve_path(path_user, kpath, from_user);
     if (rc != SYS_OK) return rc;
@@ -562,7 +617,7 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from
 
     int tid = -1;
     int erc = elf64_spawn_argv(kpath, kpath, argc,
-                               (const char* const*)kargv, (flags & SYS_SPAWN_BACKGROUND) != 0, &tid);
+                               (const char* const*)kargv, (UINT32)flags, &tid);
 
     for (int j = 0; j < argc; j++) {
         kfree(kargv[j]);
@@ -646,6 +701,12 @@ static long syscall_dispatch_internal(UINT64 num,
 
         case SYS_STAT:
             return sys_stat(a0, a1, from_user);
+
+        case SYS_PIPE:
+            return sys_pipe(self, a0, from_user);
+
+        case SYS_BRK:
+            return sys_brk(self, a0);
 
         case SYS_GETPPID:
             return (long)self->parent_id;

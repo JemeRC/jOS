@@ -46,6 +46,8 @@ int __jlibc_sys_to_errno(long sys_ret) {
         case SYS_ERR_FBIG:        return EFBIG;
         case SYS_ERR_BADF:        return EBADF;
         case SYS_ERR_MFILE:       return EMFILE;
+        case SYS_ERR_PIPE:        return EPIPE;
+        case SYS_ERR_SPIPE:       return ESPIPE;
         case SYS_ERR_FAULT:       return EFAULT;
         default:                  return EIO;
     }

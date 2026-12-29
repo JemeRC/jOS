@@ -127,7 +127,7 @@ int dup(int oldfd);
 int dup2(int oldfd, int newfd);
 
 // Creates a unidirectional pipe: pipefd[0] for reading, pipefd[1] for writing.
-// Note: awaits kernel SYS_PIPE; returns -1 with errno = ENOSYS until wired.
+// Blocking reads report EOF when the last writer closes. Writes can fail with EPIPE.
 int pipe(int pipefd[2]);
 
 // Returns 1 if fd refers to an interactive console/terminal, else 0 with errno.
@@ -194,11 +194,9 @@ int usleep(unsigned int usec);
 
 // Adjusts the end of the process data segment by increment bytes.
 // Returns previous break address, or (void*)-1 with errno set.
-// Note: awaits kernel SYS_BRK / VMA growth.
 void* sbrk(intptr_t increment);
 
 // Sets the end of the process data segment to addr. Returns 0 or -1.
-// Note: awaits kernel SYS_BRK / VMA growth.
 int brk(void* addr);
 
 #ifdef __cplusplus

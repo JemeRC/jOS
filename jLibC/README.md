@@ -34,16 +34,24 @@ To add a module, declare the API in `include/`, add its implementation to `JLIBC
 | Module | Scope |
 | --- | --- |
 | `ctype.h`, `string.h`, `limits.h` | ASCII classification and conversion, byte and string functions, integer ranges |
-| `stdlib.h` | Integer conversion, sorting, searching, a 64 KiB heap per process by default, exit handlers and environment variables |
+| `stdlib.h` | Integer conversion, sorting, searching, a dynamic heap of up to 4 MiB per process, exit handlers and environment variables |
 | `stdio.h` | Buffered streams, temporary files, integer and string formatting and scanning, positioning and error reporting |
-| `fcntl.h`, `unistd.h`, `sys/stat.h` | Files and directories, metadata, working directory, descriptor duplication, truncation, process IDs and sleep |
+| `fcntl.h`, `unistd.h`, `sys/stat.h` | Files and directories, metadata, working directory, descriptor duplication, truncation, `pipe`, `brk`, `sbrk`, process IDs and sleep |
 | `errno.h` | Per-process error state and conversion of negative syscall results |
 
 `system(command)` runs `/bin/sh -c` and returns the raw jOS exit status. A command fits in one argument of at most 127 bytes. `system(NULL)` checks for the shell. `getcwd(NULL, 0)` returns allocated storage that the caller frees. File descriptors created by `dup` share the file offset and `O_APPEND` while `FD_CLOEXEC` belongs to each descriptor.
+
+## Alpha V memory and pipes
+
+The [allocator](src/stdlib/alloc.c) grows the heap in 4 KiB pages using `SYS_BRK`. The kernel zeroes new pages and returns frames when the break shrinks. `free` can release whole pages at the end of the heap. The 4 MiB limit includes allocator metadata. Use `sbrk(0)` to inspect the current break. Avoid changing it manually while using `malloc` and related calls.
+
+`pipe(fds)` creates a blocking [pipe](../src/kernel/fs/pipe.c) with a 4 KiB buffer. Read from `fds[0]` and write to `fds[1]`. Writes up to `PIPE_BUF` (256 bytes) are atomic. Close unused descriptors promptly. A reader sees EOF once the buffer drains and all writers close. Writing without readers fails with `EPIPE`. Seeking fails with `ESPIPE`.
+
+`sys_spawn` inherits only descriptors 0, 1 and 2, skipping any marked `FD_CLOEXEC`. The [shell](../user/shell/pipeline.c) uses `dup2` to connect each child before spawning it and restores its own streams afterwards. See the [boot test](../user/alpha_v.c) for a small example of duplicated pipe descriptors and heap growth.
 
 ## Current limits
 
 - `tmpfs` files disappear on reboot. `mkdir` accepts the mode for compatibility and the kernel does not enforce permission bits. `rename` moves a regular file within a filesystem and refuses to replace an existing destination.
 - The task has 16 descriptors including the three standard streams. The environment has 12 slots with names up to 23 bytes and values up to 127 bytes.
-- `pipe`, `fork`, `execv`, `execve`, `execvp`, `brk` and `sbrk` return `ENOSYS`. `FD_CLOEXEC` can be stored and queried. Applying it on exec requires a future kernel exec implementation.
+- `fork`, `execv`, `execve` and `execvp` return `ENOSYS`. Use `sys_spawn` or `system` to launch a program.
 - Floating-point conversions remain disabled pending user-space floating-point context support. The formatter and scanner handle integer and string conversions.

@@ -93,6 +93,14 @@ static inline long sys_stat(const char* path, SysStat* out) {
     return sys_call6(SYS_STAT, (UINT64)(unsigned long)path, (UINT64)(unsigned long)out, 0, 0, 0, 0);
 }
 
+static inline long sys_brk(UINT64 address) {
+    return sys_call6(SYS_BRK, address, 0, 0, 0, 0, 0);
+}
+
+static inline long sys_pipe(int fds[2]) {
+    return sys_call6(SYS_PIPE, (UINT64)fds, 0, 0, 0, 0, 0);
+}
+
 static inline long sys_ftruncate(int fd, long length) {
     return sys_call6(SYS_FTRUNCATE, (UINT64)(long)fd, (UINT64)length, 0, 0, 0, 0);
 }

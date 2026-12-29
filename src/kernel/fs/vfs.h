@@ -35,6 +35,8 @@
 #define VFS_ERR_NOSYS      -11
 #define VFS_ERR_FBIG       -12
 #define VFS_ERR_MFILE      -14
+#define VFS_ERR_PIPE       -16
+#define VFS_ERR_SPIPE      -17
 
 // Explicit bitmask flags (VFS_O_RDWR == VFS_O_RDONLY | VFS_O_WRONLY).
 #define VFS_O_RDONLY       (1U << 0)
@@ -56,7 +58,8 @@
 typedef enum {
     VFS_NODE_FILE = 1,
     VFS_NODE_DIR  = 2,
-    VFS_NODE_DEV  = 3
+    VFS_NODE_DEV  = 3,
+    VFS_NODE_PIPE = 4
 } VfsNodeType;
 
 typedef struct VfsStat {
@@ -137,6 +140,7 @@ int  vfs_normalize_path_from(const char* cwd, const char* path,
 int  vfs_mount(const char* path, VfsNode* root);
 void vfs_dump_mounts(void);
 
+int  vfs_pipe(VfsFile** reader, VfsFile** writer);
 int  vfs_open(const char* path, UINT32 flags, VfsFile** out_file);
 void vfs_file_ref(VfsFile* file);
 int  vfs_close(VfsFile* file);

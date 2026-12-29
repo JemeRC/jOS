@@ -13,5 +13,6 @@
 
 // Initializes and returns the static /dev root directory node.
 VfsNode* devfs_create_root(void);
+int devfs_is_console(const VfsNode* node);
 
 #endif

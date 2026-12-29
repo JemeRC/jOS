@@ -74,27 +74,47 @@ static int syntax(const char* reason) {
     return -1;
 }
 
+int sh_separator(char c) {
+    return !c || c == ' ' || c == '\t' || c == ';' || c == '&' ||
+           c == '|' || c == '<' || c == '>';
+}
+
 int sh_parse(const char** next, Command* cmd) {
     const char* p = *next;
     cmd->argc = 0;
-    cmd->background = 0;
+    cmd->background = cmd->pipe_next = cmd->append = 0;
+    cmd->input[0] = cmd->output[0] = 0;
+
     for (;;) {
         while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == ';' || *p == '&') break;
-        if ((UINT32)cmd->argc >= SYS_ARGC_MAX) return syntax("too many arguments");
-        char* word = cmd->words[cmd->argc];
-        cmd->argv[cmd->argc++] = word;
+        if (!*p || *p == ';' || *p == '&' || *p == '|') break;
+
+        char* word;
+        int redirect = *p == '<' || *p == '>';
+        if (redirect) {
+            char op = *p++;
+            word = op == '<' ? cmd->input : cmd->output;
+            if (*word) return syntax("duplicate redirection");
+            if (op == '>' && *p == '>') {
+                cmd->append = 1;
+                p++;
+            }
+            while (*p == ' ' || *p == '\t') p++;
+            if (sh_separator(*p)) return syntax("missing redirection target");
+        } else {
+            if ((UINT32)cmd->argc >= SYS_ARGC_MAX) return syntax("too many arguments");
+            word = cmd->words[cmd->argc];
+            cmd->argv[cmd->argc++] = word;
+        }
         UINT32 n = 0;
         char quote = 0;
-        if (*p == '~' && (!p[1] || p[1] == '/' || p[1] == ' ' || p[1] == ';')) {
+        if (*p == '~' && (sh_separator(p[1]) || p[1] == '/')) {
             if (!append(word, &n, sh_var("HOME"))) return syntax("argument too long");
             p++;
         }
         while (*p) {
             char c = *p;
-            if (!quote && (c == ' ' || c == '\t' || c == ';' || c == '&')) break;
-            if (!quote && (c == '|' || c == '<' || c == '>'))
-                return syntax("pipes and redirection are not supported");
+            if (!quote && sh_separator(c)) break;
             p++;
             if (!quote && (c == '\'' || c == '"')) {
                 quote = c;
@@ -113,10 +133,13 @@ int sh_parse(const char** next, Command* cmd) {
         }
         if (quote) return syntax("unclosed quote");
         word[n] = 0;
+        if (redirect && !n) return syntax("empty redirection target");
     }
+    if (!cmd->argc && (*cmd->input || *cmd->output)) return syntax("missing command");
     cmd->argv[cmd->argc] = 0;
     if (*p) {
         if (!cmd->argc || (*p == '&' && p[1] == '&')) return syntax("unexpected separator");
+        cmd->pipe_next = *p == '|';
         cmd->background = *p++ == '&';
     }
     *next = p;

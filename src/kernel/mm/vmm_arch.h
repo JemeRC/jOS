@@ -72,6 +72,10 @@ void   vmm_arch_user_destroy(UINT64 user_root);
 // and VMM_FLAG_USER). Also synchronizes I-cache when mapping VMM_FLAG_EXEC.
 int    vmm_arch_user_map_4kb(UINT64 user_root, UINT64 virt, UINT64 phys, UINT64 flags);
 
+// Clears one user leaf and invalidates its TLB entry. The caller owns
+// the returned frame. Intermediate tables stay with the address space.
+UINT64 vmm_arch_user_unmap_4kb(UINT64 user_root, UINT64 virt);
+
 // Walks 'user_root' verifying the page is present AND user-accessible (and
 // reports effective write permission in *out_writable). Returns 1 on success.
 int    vmm_arch_user_translate(UINT64 user_root, UINT64 virt,

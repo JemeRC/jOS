@@ -311,8 +311,9 @@ int elf64_load_memory(const void* image, UINT64 image_size, Elf64LoadResult* out
         UINT64 page_start = ph.p_vaddr & ~(PAGE_SIZE - 1ULL);
         UINT64 page_end   = (ph.p_vaddr + ph.p_memsz + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
 
-        // Reject segments colliding with the user stack or its guard page.
-        if (page_start < ELF_USER_STACK_TOP && stack_guard_base < page_end) {
+        // Reserve the user stack, its guard page and the full heap range.
+        if ((page_start < ELF_USER_STACK_TOP && stack_guard_base < page_end) ||
+            (page_start < SYS_HEAP_LIMIT && SYS_HEAP_BASE < page_end)) {
             rc = ELF_ERR_RANGE;
             goto fail;
         }
@@ -445,7 +446,7 @@ int elf64_load_vfs(const char* path, Elf64LoadResult* out) {
 }
 
 int elf64_spawn_argv(const char* path, const char* name,
-                     int argc, const char* const* argv, int background, int* out_tid) {
+                     int argc, const char* const* argv, UINT32 spawn_flags, int* out_tid) {
     if (argc < 0 || (UINT32)argc > SYS_ARGC_MAX) {
         return ELF_ERR_INVAL;
     }
@@ -525,7 +526,7 @@ int elf64_spawn_argv(const char* path, const char* name,
                                loaded.as_root_phys,
                                loaded.entry,
                                sp,
-                               0ULL, background);
+                               0ULL, spawn_flags);
     if (tid < 0) {
         vmm_arch_user_destroy(loaded.as_root_phys);
         return ELF_ERR_SPAWN;

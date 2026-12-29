@@ -1153,6 +1153,17 @@ static void syscall_test_worker(void* arg) {
         PANIC("SYSCALL test failed: expected %u extra fds, got %u",
               TASK_MAX_FDS - 3U, opened);
     }
+    // A pipe needs two free descriptors. On failure it must leave the
+    // last slot available and the caller's descriptor pair untouched.
+    int pair[2] = { -1, -1 };
+    int last = extra_fds[--opened];
+    if (syscall_dispatch_kernel(SYS_CLOSE, last, 0, 0, 0, 0, 0) != SYS_OK ||
+        syscall_dispatch_kernel(SYS_PIPE, (UINT64)pair, 0, 0, 0, 0, 0) != SYS_ERR_MFILE ||
+        pair[0] != -1 || pair[1] != -1 ||
+        syscall_dispatch_kernel(SYS_OPEN, (UINT64)"/dev/null", SYS_O_RDONLY, 0, 0, 0, 0) != last) {
+        PANIC("SYSCALL test failed: pipe with one free descriptor");
+    }
+    extra_fds[opened++] = last;
     VfsStat unchanged;
     if (syscall_dispatch_kernel(SYS_OPEN, (UINT64)"/systest/hello.txt",
                                 SYS_O_WRONLY | SYS_O_TRUNC, 0, 0, 0, 0) != SYS_ERR_MFILE ||
@@ -1174,7 +1185,8 @@ static void syscall_test_worker(void* arg) {
     }
 
     // User-pointer validation checks (must reject NULL, kernel stack, overflow).
-    if (syscall_dispatch_from_user(SYS_WRITE, SYS_FD_STDOUT, 0ULL, 1ULL, 0, 0, 0) != SYS_ERR_FAULT ||
+    if (syscall_dispatch_from_user(SYS_PIPE, 0, 0, 0, 0, 0, 0) != SYS_ERR_FAULT ||
+        syscall_dispatch_from_user(SYS_WRITE, SYS_FD_STDOUT, 0ULL, 1ULL, 0, 0, 0) != SYS_ERR_FAULT ||
         syscall_dispatch_from_user(SYS_WRITE, SYS_FD_STDOUT,
                                    (UINT64)(unsigned long)&dummy, 1ULL, 0, 0, 0) != SYS_ERR_FAULT ||
         syscall_dispatch_from_user(SYS_WRITE, SYS_FD_STDOUT,
@@ -1650,7 +1662,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("jOS Kernel Loaded (%s)\n", ARCH_NAME);
+    kprintf("jOS Kernel Loaded (%s) - Alpha V\n", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

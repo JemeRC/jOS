@@ -90,7 +90,7 @@ int system(const char* command);
 // ==============================================================================
 // 2. DYNAMIC MEMORY MANAGEMENT
 // ==============================================================================
-// The default per-process heap arena is 64 KiB (JLIBC_HEAP_ARENA_SIZE).
+// The process heap grows on demand using SYS_BRK, up to 4 MiB.
 
 // Allocates size uninitialized bytes. Returns NULL if allocation fails.
 void* malloc(size_t size);

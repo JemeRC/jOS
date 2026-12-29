@@ -27,6 +27,21 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
     (void)f;
     const char* path = (const char*)a;
     switch (nr) {
+        case SYS_BRK: {
+            static _Alignas(4096) unsigned char arena[SYS_HEAP_LIMIT - SYS_HEAP_BASE];
+            static size_t used;
+            uintptr_t base = (uintptr_t)arena;
+            if (a) {
+                if (a < base || a - base > sizeof(arena)) return SYS_ERR_NOMEM;
+                used = a - base;
+            }
+            return (long)(base + used);
+        }
+        case SYS_PIPE:
+            if (!a) return SYS_ERR_FAULT;
+            ((int*)a)[0] = 8;
+            ((int*)a)[1] = 9;
+            return SYS_OK;
         case SYS_GETPPID: return 23;
         case SYS_FCNTL:
             if (a == 6 && b == SYS_F_GETFL) return O_RDONLY;
@@ -77,6 +92,7 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
                 return metadata((SysStat*)b, 4, SYS_NODE_FILE, length);
             return SYS_ERR_NOENT;
         case SYS_FSTAT:
+            if (a == 8 || a == 9) return metadata((SysStat*)b, 77, SYS_NODE_PIPE, 0);
             if (a == 0) return metadata((SysStat*)b, 5, SYS_NODE_DEV, 0);
             if (a == 1 || a == 6) return metadata((SysStat*)b, 2, SYS_NODE_DEV, 0);
             if (a == 3 && opened) return metadata((SysStat*)b, 4, SYS_NODE_FILE, length);
@@ -104,6 +120,7 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             opened = 0;
             return SYS_OK;
         case SYS_WRITE: {
+            if (a == 9) return SYS_ERR_PIPE;
             if (a != 1 && (a != 3 || !opened)) return SYS_ERR_BADF;
             if (fail_write && pos >= 2) return SYS_ERR_FBIG;
             // Deliberately return short writes.
@@ -158,6 +175,10 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
 int test_runtime(void) {
     char text[16];
     struct stat st;
+    int ends[2];
+    CHECK(pipe(ends) == 0 && ends[0] == 8 && ends[1] == 9);
+    CHECK(fstat(ends[0], &st) == 0 && S_ISFIFO(st.st_mode));
+    CHECK(write(ends[1], "x", 1) < 0 && errno == EPIPE);
     CHECK(getppid() == 23);
     CHECK(dup(27) == -1 && errno == EBADF);
     CHECK(fdopen(6, "w") == NULL && errno == EINVAL);
