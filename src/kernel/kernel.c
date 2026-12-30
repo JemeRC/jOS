@@ -22,6 +22,25 @@
 #include <debug/boot_tests.h>
 #endif
 
+#define JOS_VERSION "Alpha VI.3.3 preview"
+
+#define BANNER_HI "\033[1;30m"
+#define BANNER_LO "\033[1;37m"
+#define BANNER_TX "\033[1;36m"
+#define BANNER_DM "\033[90m"
+#define RESET     "\033[0m"
+
+static void print_boot_banner(void) {
+    console_puts(
+        "\n"
+        BANNER_HI "      ▀ " BANNER_LO "▄▀▀▀▄ ▄▀▀▀▀     " BANNER_TX "jOS\n" RESET
+        BANNER_HI "      █ " BANNER_LO "█   █  ▀▀▀▄     " BANNER_LO JOS_VERSION "\n" RESET
+        BANNER_HI "   ▀▄▄▀ " BANNER_LO "▀▄▄▄▀ ▄▄▄▄▀     " BANNER_DM "arch: "
+    );
+    console_puts(ARCH_NAME);
+    console_puts(RESET "\n\n");
+}
+
 extern char _text_start[], _rodata_start[];
 static BootInfo g_boot_info;
 
@@ -129,6 +148,8 @@ void _start(BootInfo* boot_info) {
     console_init(boot_info);
     arch_cpu_init();
     pmm_init(boot_info);
+    print_boot_banner();
+    klog_info("boot", "jOS %s (%s)", JOS_VERSION, ARCH_NAME);
 
     klog_info("boot", "jOS Alpha VI.3.3 preview (%s)",ARCH_NAME);
 #if JOS_DEBUG
