@@ -12,6 +12,7 @@
 //                   hardware timer IRQs, and cooperative/preemptive scheduling.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <bootinfo.h>
 
 #include <arch/cpu.h>
@@ -971,7 +972,7 @@ static void vfs_smoke_test(void) {
         PANIC("VFS test failed: directory seek");
     }
     vfs_close(f);
-    if (dev_entries != 5U + block_node_count()) {
+    if (dev_entries != 6U + block_node_count()) {
         PANIC("VFS test failed: unexpected /dev entry count %u", dev_entries);
     }
 
@@ -1688,7 +1689,12 @@ static void kernel_main(void* arg) {
 // the kernel image (matching KernelPhysicalBase). Still runs on the bootloader's
 // stack and temporary mappings until the tail handoff to kernel_main().
 __attribute__((section(".text.prologue")))
+#if defined(__riscv)
+void _start(BootInfo* boot_info, UINT64 misa) {
+    cpu_caps = cpu_riscv64(misa);
+#else
 void _start(BootInfo* boot_info) {
+#endif
     // Reject mismatched or missing handoff structs before touching any hardware.
     if (!boot_info || boot_info->Magic != JOS_BOOT_MAGIC || boot_info->Version != JOS_BOOT_VERSION) {
         arch_halt_forever();

@@ -61,8 +61,8 @@ ASSEMBLER_RISCV64           = clang
 LINKER_RISCV64              = ld.lld
 OBJCOPY_RISCV64             = llvm-objcopy
 
-COMPILER_FLAGS_RISCV64      = --target=riscv64-none-elf -march=rv64gc_zihintpause -mabi=lp64d -mcmodel=medany -ffreestanding -Wall -I$(INCLUDE_DIR)
-ASM_FLAGS_RISCV64           = --target=riscv64-none-elf -march=rv64gc -mabi=lp64d -Wall -I$(INCLUDE_DIR)
+COMPILER_FLAGS_RISCV64      = --target=riscv64-none-elf $(RV_KERNEL_ABI) -mcmodel=medany -ffreestanding -Wall -I$(INCLUDE_DIR)
+ASM_FLAGS_RISCV64           = --target=riscv64-none-elf $(RV_KERNEL_ABI) -Wall -I$(INCLUDE_DIR)
 LINKER_FLAGS_RISCV64        = -m elf64lriscv -T $(SOURCE_DIR)/boot/riscv64/linker.ld
 
 # --- Unified Kernel Toolchain (x86_64 / AMD64 - UEFI & BIOS) ---
@@ -126,6 +126,7 @@ help:
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
 	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
+	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
 	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
@@ -151,6 +152,14 @@ HOST_CC ?= cc
 .PHONY: check-shell check-architectures check-abi check-exec
 EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
 FP_HOST_ARCH ?= $(firstword $(subst -, ,$(shell $(HOST_CC) -dumpmachine)))
+.PHONY: check-cpu
+check-cpu:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -ffunction-sections -Wl,--gc-sections tests/cpu.c \
+		src/kernel/arch/capabilities.c -o $(BUILD_DIR)/tests/cpu
+	$(BUILD_DIR)/tests/cpu
+	@echo "CPU capability and RISC-V ABI tests passed"
+
 .PHONY: check-hard-float
 check-hard-float:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -195,7 +204,7 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
@@ -235,6 +244,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/mm/pmm.c \
 	$(SOURCE_DIR)/kernel/mm/vmm.c \
 	$(SOURCE_DIR)/kernel/mm/kheap.c \
+	$(SOURCE_DIR)/kernel/arch/capabilities.c \
 	$(SOURCE_DIR)/kernel/arch/irq.c \
 	$(SOURCE_DIR)/kernel/arch/time.c \
 	$(SOURCE_DIR)/kernel/sched/task.c \
@@ -465,11 +475,11 @@ debug-arm64: arm64
 riscv64: $(BUILD_DIR)/disk_riscv64.img
 	@echo "> jOS Bare-Metal RISC-V 64 Build Complete!"
 
-$(BUILD_DIR)/stage1_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage1.s
+$(BUILD_DIR)/stage1_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage1.s Makefile
 	@mkdir -p $(dir $@)
 	@$(ASSEMBLER_RISCV64) $(ASM_FLAGS_RISCV64) -c $< -o $@
 
-$(BUILD_DIR)/stage2_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage2.c
+$(BUILD_DIR)/stage2_riscv64.o: $(SOURCE_DIR)/boot/riscv64/stage2.c Makefile
 	@mkdir -p $(dir $@)
 	@$(COMPILER_RISCV64) $(COMPILER_FLAGS_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 

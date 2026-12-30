@@ -66,7 +66,7 @@ arch_task_stack_init:
     ret
 
 .option push
-.option arch, +f, +d
+.option arch, +f
 
 // void arch_fpu_reset(void) — caller must already have sstatus.FS != 0
 .balign 16
@@ -75,6 +75,28 @@ arch_fpu_reset:
     csrw fcsr, zero
     ret
 
+// RV64F uses the low word of each 8-byte slot. Keep fcsr at offset 256.
+.balign 16
+.global arch_fpu_save_f
+arch_fpu_save_f:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    fsw f\n, (\n * 8)(a0)
+    .endr
+    csrr t0, fcsr
+    sd t0, 256(a0)
+    ret
+
+.balign 16
+.global arch_fpu_restore_f
+arch_fpu_restore_f:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    flw f\n, (\n * 8)(a0)
+    .endr
+    ld t0, 256(a0)
+    csrw fcsr, t0
+    ret
+
+.option arch, +d
 // void arch_fpu_save(ArchFpuState* state [a0]) — 16-byte aligned, 272 B
 .balign 16
 .global arch_fpu_save

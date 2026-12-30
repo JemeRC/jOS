@@ -199,11 +199,6 @@ static inline UINT64 read_be64(const UINT8* b) {
     return ((UINT64)read_be32(b) << 32) | (UINT64)read_be32(b + 4);
 }
 
-// Enables F/D Floating-Point extension instructions via mstatus register (FS bits 13:14 = 11).
-static void EnableFPSIMD(void) {
-    __asm__ __volatile__("csrs mstatus, %0" :: "r"(0x6000));
-}
-
 // Low-level memory copy helper (equivalent to standard memcpy).
 static void* Boot_Memcpy(void* dest, const void* src, UINT64 n) {
     volatile UINT8* d = (volatile UINT8*)dest;
@@ -798,10 +793,10 @@ static void SwitchToHigherHalfRV64(UINT64 satp, UINT64 entry_point,
         "li t6, 1\n\t"
         "slli t6, t6, 63\n\t"
         "csrs 0x30A, t6\n\t"
-        // mstatus: clear SIE/MIE/SPIE/MPIE/SPP/MPP/MPRV/SUM/MXR, set MPP=S (01) and FS=11
-        "li t6, 0xE19AA\n\t"
+        // mstatus: clear SIE/MIE/SPIE/MPIE/SPP/MPP/MPRV/SUM/MXR, set MPP=S (01), leave FS off
+        "li t6, 0xE79AA\n\t"
         "csrc mstatus, t6\n\t"
-        "li t6, 0x6800\n\t"
+        "li t6, 0x800\n\t"
         "csrs mstatus, t6\n\t"
         // Load entry point and Sv39 root, flush TLB & I-cache, switch SP/a0, execute mret
         "csrw mepc, t1\n\t"
@@ -810,7 +805,7 @@ static void SwitchToHigherHalfRV64(UINT64 satp, UINT64 entry_point,
         "fence.i\n\t"
         "mv sp, t3\n\t"             // 16-byte aligned higher-half kernel stack
         "mv a0, t2\n\t"             // 1st argument (BootInfo*) in a0
-        "mv a1, zero\n\t"
+        "csrr a1, misa\n\t"          // M-mode only, pass ISA extensions to S-mode
         "mv ra, zero\n\t"
         "mret\n\t"
         :
@@ -835,7 +830,6 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
     // ==========================================================================
     // STEP 1: LOW-LEVEL CPU INITIALIZATION & DTB PARSING
     // ==========================================================================
-    EnableFPSIMD();
 
     // Parse DTB before touching staging RAM so a caller-supplied FDT cannot be clobbered
     UINT64 dtb_size  = 0;

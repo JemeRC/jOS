@@ -171,6 +171,10 @@ UINT32 wq_wake_all(WaitQueue* wq);
 
 // ---- Architecture hooks (implemented in arch/*/switch.S) ----
 void   arch_context_switch(UINT64* old_sp, UINT64 new_sp);
+#if defined(__riscv)
+void   arch_fpu_save_f(ArchFpuState* state);
+void   arch_fpu_restore_f(const ArchFpuState* state);
+#endif
 void   arch_fpu_save(ArchFpuState* state);
 void   arch_fpu_restore(const ArchFpuState* state);
 UINT64 arch_task_stack_init(UINT64 stack_top, void (*trampoline)(void));

@@ -8,6 +8,7 @@
 //              because changing SP safely requires pure assembly.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <arch/cpu.h>
 #include <arch/riscv64/trap.h>
 
@@ -22,7 +23,10 @@ static void fpu_init_cpu(void) {
     // sstatus.FS (bits [14:13]) = 0b11 (Dirty / enabled) before touching fcsr.
     UINT64 fs_dirty = 0x6000ULL;
     __asm__ volatile("csrs sstatus, %0" : : "r"(fs_dirty) : "memory");
-    arch_fpu_reset();
+    UINT64 status;
+    __asm__ volatile("csrr %0, sstatus" : "=r"(status));
+    if (status & fs_dirty) arch_fpu_reset();
+    else cpu_caps.fp = CPU_FP_NONE;
 }
 
 
@@ -30,8 +34,8 @@ static void fpu_init_cpu(void) {
 // in stvec so any subsequent exception or unexpected IRQ dumps state cleanly.
 void arch_cpu_init(void) {
     arch_disable_interrupts();
-    fpu_init_cpu();
     riscv64_trap_init();
+    if (cpu_caps.fp) fpu_init_cpu();
 }
 
 // Clears bit 1 (0x2 = SIE, Supervisor Interrupt Enable) in the sstatus CSR.

@@ -4,7 +4,7 @@
 const char* const sh_builtins[] = {
     "help", "pid", "exit", "cd", "pwd", "mkdir", "touch", "rm", "rmdir", "cp", "mv",
     "env", "export", "unset", "jobs", "wait", "kill", "ps", "history", "clear",
-    "uname", "uptime", "free", "file", 0
+    "uname", "cpuinfo", "uptime", "free", "file", 0
 };
 
 static int usage(const char* text) {
@@ -206,6 +206,18 @@ int sh_builtin(int argc, char** argv) {
     } else if (!u_strcmp(op, "free")) {
         sh_print_number(sys_call6(SYS_FREE_PAGES, 0, 0, 0, 0, 0, 0) * 4);
         u_puts(" KiB free\n");
+    } else if (!u_strcmp(op, "cpuinfo")) {
+        if (argc != 1) return usage("cpuinfo");
+        long fd = sys_open("/dev/cpuinfo", SYS_O_RDONLY);
+        if (fd < 0) return sh_error(op, "/dev/cpuinfo", fd);
+        char buf[256];
+        long n;
+        while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
+            n = u_write_all(1, buf, (UINT64)n);
+            if (n < 0) break;
+        }
+        sys_close((int)fd);
+        if (n < 0) return sh_error(op, "/dev/cpuinfo", n);
     } else if (!u_strcmp(op, "uname")) {
 #if defined(__x86_64__)
         u_puts("jOS x86_64\n");

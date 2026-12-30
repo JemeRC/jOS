@@ -246,16 +246,6 @@ static void InstallExceptionVectors(void) {
     );
 }
 
-// Enables Advanced SIMD and Floating-Point execution via EL1 Coprocessor Access Register.
-// (Stage 2 itself is compiled with -mgeneral-regs-only -mno-implicit-float -mstrict-align.)
-static void EnableFPSIMD(void) {
-    UINT64 cpacr;
-    __asm__ __volatile__("mrs %0, cpacr_el1" : "=r"(cpacr));
-    cpacr |= (3ULL << 20); // Set FPEN bits (20:21) to grant full access at EL1
-    __asm__ __volatile__("msr cpacr_el1, %0" :: "r"(cpacr));
-    __asm__ __volatile__("isb"); // Flush instruction pipeline barrier
-}
-
 // Low-level memory copy helper (equivalent to standard memcpy).
 static void* Boot_Memcpy(void* dest, const void* src, UINT64 n) {
     volatile UINT8* d = (volatile UINT8*)dest;
@@ -927,7 +917,6 @@ void stage2_main(UINT64 dtb_addr) {
     }
 
     InstallExceptionVectors();
-    EnableFPSIMD();
 
     // Parse DTB before touching staging RAM so a caller-supplied FDT cannot be clobbered
     UINT64 dtb_size  = 0;

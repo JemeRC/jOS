@@ -7,6 +7,7 @@
 //              arrives, then drain any queued bytes without blocking.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <fs/devfs.h>
 #include <fs/block_nodes.h>
 #include <drivers/input.h>
@@ -23,6 +24,7 @@
 #define DEVFS_INO_CONSOLE 100003ULL
 #define DEVFS_INO_KMSG    100004ULL
 #define DEVFS_INO_DEVICES 100005ULL
+#define DEVFS_INO_CPUINFO 100006ULL
 
 static VfsNode g_dev_root;
 static VfsNode g_dev_null;
@@ -122,7 +124,8 @@ static int snapshot_open(UINT64 ino, VfsNode** out) {
     char* data = (char*)(node + 1);
     vfs_node_init(node, ino, VFS_NODE_FILE, 0444U, &snapshot_ops, data);
     node->size = ino == DEVFS_INO_KMSG ? klog_snapshot(data, capacity, LOG_DEBUG)
-                                       : devices_snapshot(data, capacity);
+               : ino == DEVFS_INO_CPUINFO ? cpu_snapshot(data, capacity)
+               : devices_snapshot(data, capacity);
     *out = node;
     return VFS_OK;
 }
@@ -134,6 +137,7 @@ static int devfs_lookup(VfsNode* dir, const char* name, VfsNode** out) {
     else if (devfs_str_eq(name, "zero"))    target = &g_dev_zero;
     else if (devfs_str_eq(name, "console")) target = &g_dev_console;
     else if (devfs_str_eq(name, "kmsg"))    return snapshot_open(DEVFS_INO_KMSG, out);
+    else if (devfs_str_eq(name, "cpuinfo")) return snapshot_open(DEVFS_INO_CPUINFO, out);
     else if (devfs_str_eq(name, "devices")) return snapshot_open(DEVFS_INO_DEVICES, out);
     else target = block_lookup(name);
     if (!target) return VFS_ERR_NOENT;
@@ -152,10 +156,11 @@ static int devfs_readdir(VfsNode* dir, UINT64 index, VfsDirent* out) {
     else if (index == 2ULL) { name = "console"; ino = DEVFS_INO_CONSOLE; }
     else if (index == 3ULL) { name = "kmsg";    ino = DEVFS_INO_KMSG; }
     else if (index == 4ULL) { name = "devices"; ino = DEVFS_INO_DEVICES; }
-    else return block_readdir(index - 5, out);
+    else if (index == 5ULL) { name = "cpuinfo"; ino = DEVFS_INO_CPUINFO; }
+    else return block_readdir(index - 6, out);
 
     out->ino  = ino;
-    out->type = (ino == DEVFS_INO_KMSG || ino == DEVFS_INO_DEVICES) ? VFS_NODE_FILE : VFS_NODE_DEV;
+    out->type = (ino == DEVFS_INO_KMSG || ino == DEVFS_INO_DEVICES || ino == DEVFS_INO_CPUINFO) ? VFS_NODE_FILE : VFS_NODE_DEV;
     out->size = 0ULL;
     devfs_str_copy(out->name, name);
     return 1;

@@ -46,6 +46,7 @@ def check_console(vm, arch="x86_64", verify_saved=False):
         if os.environ.get("USER_FP", "hard") == "hard":
             if b"Hard-float process isolation passed" not in boot:
                 raise RuntimeError("Missing hard-float boot test")
+        command(b"cpuinfo", b"Architecture:", b"Hardware: fp32=", b"FP context:")
         command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk",
                 b"pci " if arch == "x86_64" else b"mmio ")
         command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",
@@ -145,6 +146,7 @@ def check_console(vm, arch="x86_64", verify_saved=False):
         command(b"cd busy", b"not found")
         command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=b"jShell> ")
         command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
+        command(b"cpuinfo", b"FP context:", prompt=b"jShell> ")
         command(b"devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk", prompt=b"jShell> ")
         command(b"dmesg", b"[DEBUG] [driver] Bound ramdisk", prompt=b"jShell> ")
         filtered = command(b"dmesg info", b"[block] RAM block smoke test passed", prompt=b"jShell> ")

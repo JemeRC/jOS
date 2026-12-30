@@ -8,6 +8,7 @@
 //              and returns an isolated address space to the launch layer.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <exec/elf64.h>
 #include <arch/user_abi.h>
 #include <syscall_abi.h>
@@ -144,6 +145,9 @@ static int validate_ehdr(const Elf64_Ehdr* eh, UINT64 image_size) {
     if (eh->e_machine != ARCH_ELF_MACHINE) {
         return EXEC_ERR_ARCH;
     }
+#if defined(__riscv)
+    if (!cpu_riscv_abi_ok(cpu_caps.fp, eh->e_flags)) return EXEC_ERR_ABI;
+#endif
     if (eh->e_ehsize < sizeof(Elf64_Ehdr) ||
         eh->e_phentsize != sizeof(Elf64_Phdr) ||
         eh->e_phnum == 0U || eh->e_phnum > ELF_MAX_PHDRS) {

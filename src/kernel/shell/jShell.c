@@ -7,6 +7,7 @@
 //              whitespace tokenization, and built-in inspection commands.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <shell/jShell.h>
 #include <drivers/input.h>
 #include <drivers/fb.h>
@@ -73,6 +74,7 @@ static void demo_worker(void* arg) {
 static void cmd_help(void) {
     kprintf("jOS jShell commands:\n");
     kprintf("  help          Show this command list\n");
+    kprintf("  cpuinfo       Show CPU capabilities and active FP context\n");
     kprintf("  devices       Show registered devices and bound drivers\n");
     kprintf("  dmesg [level] Show logs from debug, info, warn, error or fatal\n");
     kprintf("  uname         Show kernel architecture\n");
@@ -94,6 +96,10 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
 
     if (strcmp(cmd, "help") == 0) {
         cmd_help();
+    } else if (strcmp(cmd, "cpuinfo") == 0) {
+        char buf[256];
+        cpu_snapshot(buf, sizeof(buf));
+        kprintf("%s", buf);
     } else if (strcmp(cmd, "devices") == 0) {
         devices_dump();
     } else if (strcmp(cmd, "dmesg") == 0) {

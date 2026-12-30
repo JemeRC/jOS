@@ -8,6 +8,7 @@
 //              file descriptors, and safe stack reclamation after task exit.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <sched/task.h>
 #include <arch/cpu.h>
 #include <arch/time.h>
@@ -132,8 +133,16 @@ static void sched_schedule_locked(void) {
     next->switches++;
     g_total_switches++;
 
-    arch_fpu_save(&prev->fpu);
-    arch_fpu_restore(&next->fpu);
+    if (cpu_caps.fp == CPU_FP_DOUBLE) {
+        arch_fpu_save(&prev->fpu);
+        arch_fpu_restore(&next->fpu);
+    }
+#if defined(__riscv)
+    else if (cpu_caps.fp == CPU_FP_SINGLE) {
+        arch_fpu_save_f(&prev->fpu);
+        arch_fpu_restore_f(&next->fpu);
+    }
+#endif
 
     vmm_arch_activate_user(next->as_root_phys);
     arch_set_kernel_stack(next->kstack_top);

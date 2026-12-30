@@ -9,6 +9,7 @@
 //              because switching RSP safely requires pure assembly.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <arch/cpu.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
@@ -61,7 +62,10 @@ static void fpu_init_cpu(void) {
 // Fault vector (#DF, vector 8) relies on IST1 inside the TSS loaded by gdt_init().
 void arch_cpu_init(void) {
     arch_disable_interrupts();
-    fpu_init_cpu();
+    UINT32 eax = 1U, ecx, edx;
+    __asm__ volatile("cpuid" : "+a"(eax), "=c"(ecx), "=d"(edx) : : "rbx");
+    cpu_caps = cpu_x86_64(ecx, edx);
+    if (cpu_caps.fp) fpu_init_cpu();
     gdt_init();
     idt_init();
     syscall_init_cpu();

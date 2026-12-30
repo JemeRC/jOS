@@ -8,6 +8,7 @@
 //              because changing SP safely requires pure assembly.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <arch/cpu.h>
 #include <arch/aarch64/exceptions.h>
 
@@ -30,7 +31,11 @@ static void fpu_init_cpu(void) {
 // EL1 vector table so any subsequent fault lands cleanly in our panic handler.
 void arch_cpu_init(void) {
     arch_disable_interrupts();
-    fpu_init_cpu();
+    UINT64 pfr0, isar0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    cpu_caps = cpu_aarch64(pfr0, isar0);
+    if (cpu_caps.fp) fpu_init_cpu();
     aa64_exceptions_init();
 }
 
