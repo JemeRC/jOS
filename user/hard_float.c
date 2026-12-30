@@ -5,6 +5,7 @@
 #include <fenv.h>
 #include <float.h>
 #include <jos/fp.h>
+#include <math.h>
 #include <sys/wait.h>
 
 // Hold a bit pattern in a caller-saved FP register across the sleep trap.
@@ -47,6 +48,10 @@ int fp_smoke(int child) {
     if (fegetround() != FE_TONEAREST || fetestexcept(FE_ALL_EXCEPT)) return 50;
 #if JOS_HARD_FLOAT || defined(__riscv)
     if (jos_sqrtf(6.25f) != 2.5f || jos_sqrt(2.25) != 1.5) return 51;
+    // Exercise public math.h calls through the same freestanding archive
+    // and ABI as the shell, without changing the exception state below.
+    if (sqrt(2.25) != 1.5 || hypot(3.0, 4.0) != 5.0 ||
+        round(-0.5) != -1.0 || pow(-3.0, 5.0) != -243.0) return 60;
 #else
     if (jos_sqrt32(0x40c80000) != 0x40200000 ||
         jos_sqrt64(0x4002000000000000ULL) != 0x3ff8000000000000ULL) return 51;

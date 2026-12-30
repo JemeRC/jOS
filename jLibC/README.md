@@ -19,6 +19,25 @@ The default build creates `build/jLibC/<arch>/libc.a` for all three architecture
 
 The [host suite](tests/test_jlibc.c) prefixes library symbols with `j_` to keep the host runtime separate. [Runtime tests](tests/test_runtime.c) substitute a small in-memory model at the syscall boundary. This exercises the real stream, descriptor and environment code without invoking jOS traps on Linux. Run `make check-shell` to cover the BIOS image in QEMU, including the kernel descriptor tests and `sh -c`.
 
+## User-space math
+
+The [math functions](include/math.h) are in the static archive for the
+hard and single profiles on all three targets. RV64 also supports the soft
+profile through the software runtime. The x86-64 and AArch64 soft profiles
+disable floating-point registers.
+
+Run `make -C jLibC math-bench` for the [host comparison](tests/math_bench.c)
+against Linux libm. It also runs under `make -C jLibC test`. The timing columns
+are informational. The result checks cover special values, normal and
+subnormal inputs and sampled exponent ranges. They assume the default rounding
+mode. Passing these tolerances does not guarantee correctly rounded results.
+Several long double functions still narrow to double and the portable FMA
+fallback can round twice at extreme magnitudes.
+
+The polynomial tables are checked in. To reproduce them with Python and
+mpmath, run `python3 tests/math_tables.py > src/math/math_tables.h` from
+`jLibC`. No table generator runs in the target build.
+
 ## Follow one call from C to the kernel
 
 Start with [inspect.c](examples/inspect.c), a standalone example outside the default set of embedded programs.
