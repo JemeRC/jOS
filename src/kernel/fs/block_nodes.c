@@ -16,6 +16,8 @@ typedef struct {
 
 static View views[1 + 4*(1+PARTITION_LIMIT)];
 static UINT32 count;
+static const char* home;
+static int ambiguous_home;
 static Mutex storage_lock;
 
 static long transfer(VfsNode* node, UINT64 offset, void* dst, const void* src, UINT64 len) {
@@ -62,6 +64,7 @@ static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64
                     int writable, VolumeAccess filesystem) {
     if (count == sizeof(views)/sizeof(views[0])) return;
     View* v = &views[count];
+    *v = (View){0};
     v->disk = b;
     v->first = first;
     kformat(v->name, sizeof(v->name), "%s", name);
@@ -81,6 +84,9 @@ static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64
 }
 
 void block_nodes_init(void) {
+    count = 0;
+    home = 0;
+    ambiguous_home = 0;
     mutex_init(&storage_lock);
     unsigned letter = 0;
     for (UINT32 i = 0; i < device_count(); i++) {
@@ -106,13 +112,24 @@ void block_nodes_init(void) {
             const Partition* part = &t.entries[j];
             char name[16];
             kformat(name, sizeof(name), "%s%u", disk, part->number);
+            UINT32 index = count;
             publish(name, b, part->first, part->count, part->scratch,
                     part->scratch ? RAW_ONLY : part->fat_test ? FAT_TEST : PARTITION_RO);
+            if (part->home && index < count) {
+                if (home) ambiguous_home = 1;
+                home = views[index].name;
+            }
             klog_info("disk", "%s: start=%llu sectors=%llu %s", name, part->first,
                       part->count, part->scratch && b->write ? "scratch-rw" :
                       part->fat_test && b->write ? "fat32-rw (raw ro)" : "ro");
         }
     }
+}
+
+int block_home(const char** name) {
+    if (ambiguous_home) return VFS_ERR_BUSY;
+    *name = home;
+    return home != 0;
 }
 
 UINT32 block_node_count(void) { return count; }

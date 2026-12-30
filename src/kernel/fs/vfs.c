@@ -367,6 +367,23 @@ int vfs_mount(const char* path, VfsNode* root) {
 
 // Mount only a partition, once, on an empty directory in the root tmpfs.
 // No mount may shadow another mount, a live CWD or an existing file.
+int vfs_mount_home(void) {
+    const char* name;
+    int rc = block_home(&name);
+    if (rc <= 0) return rc;
+    char path[5 + sizeof(((SysFsInfo*)0)->device)];
+    kformat(path,sizeof(path),"/dev/%s",name);
+    rc = vfs_mkdir("/home");
+    if (rc) return rc;
+    rc = vfs_mount_fat(path,"/home",0);
+    if (rc) {
+        // Do not silently leave a volatile substitute at the same path.
+        vfs_unlink("/home");
+        return rc;
+    }
+    return 1;
+}
+
 int vfs_mount_fat(const char* device, const char* path, int read_only) {
     if (!device || strncmp(device,"/dev/",5) || !path ||
         (read_only != 0 && read_only != 1)) return VFS_ERR_INVAL;

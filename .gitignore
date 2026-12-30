@@ -2,3 +2,4 @@ build/
 debug/
 /jos-scratch.img
 /jos-fat32.img
+/jos-home.img

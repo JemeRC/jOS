@@ -50,8 +50,9 @@ size_t kformat(char* out, size_t size, const char* fmt, ...) {
     assert(n >= 0 && (size_t)n < size);
     return (size_t)n;
 }
-UINT32 device_count(void) { return 1; }
-const Device* device_at(UINT32 i) { assert(!i); return &device; }
+static UINT32 disks = 1;
+UINT32 device_count(void) { return disks; }
+const Device* device_at(UINT32 i) { assert(i < disks); return &device; }
 
 #define VOL "/dev/vda1"
 #define DIR "/mnt/docs"
@@ -91,6 +92,82 @@ static void invalid_images(void) {
     assert(!sim.writes);
 }
 
+static void exercise_cache(void) {
+    // More sectors than cache slots. A sequential reread must fetch evicted
+    // sectors while repeated accesses to the final sector stay in memory.
+    VfsFile* f;
+    UINT8 data[40*512], result[sizeof(data)];
+    for (unsigned i = 0; i < sizeof(data); ++i) data[i] = (UINT8)(i/512 + i);
+    assert(!vfs_open("/mnt/cache",CREATE,&f));
+    assert(vfs_write(f,data,sizeof(data)) == sizeof(data));
+    UINT32 reads = sim.reads;
+    assert(!vfs_seek(f,0,VFS_SEEK_SET,0));
+    assert(vfs_read(f,result,sizeof(result)) == sizeof(result));
+    assert(!memcmp(result,data,sizeof(data)) && sim.reads > reads);
+    // Seeking from the end reloads the directory entry evicted by the scan.
+    assert(!vfs_seek(f,-512,VFS_SEEK_END,0));
+    assert(vfs_read(f,result,512) == 512);
+    reads = sim.reads;
+    for (int i = 0; i < 100; ++i) {
+        assert(!vfs_seek(f,-512,VFS_SEEK_END,0));
+        assert(vfs_read(f,result,512) == 512);
+        assert(!memcmp(result,data+sizeof(data)-512,512));
+    }
+    assert(sim.reads == reads);
+    UINT32 writes = sim.writes;
+    assert(!vfs_seek(f,-2,VFS_SEEK_END,0) && vfs_write(f,"ok",2) == 2);
+    assert(sim.writes > writes && sim.writes == sim.flushes);
+    assert(!vfs_seek(f,-2,VFS_SEEK_END,0) && vfs_read(f,result,2) == 2);
+    assert(!memcmp(result,"ok",2) && sim.reads == reads);
+    assert(!vfs_close(f) && !vfs_unlink("/mnt/cache"));
+    puts("FAT32 cache passed: eviction, 100 rereads without device I/O and write-through");
+}
+
+static void exercise_names(void) {
+    // Force a long entry set to span two non-adjacent directory clusters.
+    VfsFile *f, *other;
+    assert(!vfs_mkdir("/mnt/lfn"));
+    char path[64];
+    for (int i = 0; i < 13; ++i) {
+        snprintf(path,sizeof(path),"/mnt/lfn/f%d",i);
+        assert(!vfs_open(path,CREATE,&f) && !vfs_close(f));
+    }
+    assert(!vfs_mkdir("/mnt/gap"));
+    const char* a = "/mnt/lfn/long filename one.txt";
+    const char* b = "/mnt/lfn/long filename two.txt";
+    assert(!vfs_open(a,CREATE,&f));
+    assert(vfs_open("/mnt/lfn/LONG Filename ONE.txt",CREATE,&other) == VFS_ERR_EXIST);
+    assert(vfs_unlink("/mnt/lfn/LONGFI~1.TXT") == VFS_ERR_BUSY);
+    assert(vfs_write(f,"ok",2) == 2 && !vfs_close(f));
+    assert(!vfs_open(b,CREATE,&f) && !vfs_close(f));
+    VfsStat st;
+    assert(!vfs_stat("/mnt/lfn/LONGFI~1.TXT",&st) && st.size == 2);
+    assert(!vfs_stat("/mnt/lfn/LONGFI~2.TXT",&st) && !st.size);
+    assert(!vfs_open("/mnt/lfn",VFS_O_RDONLY,&f));
+    VfsDirent dent;
+    for (int i = 0; i < 14; ++i) assert(vfs_readdir(f,&dent) == 1);
+    assert(!strcmp(dent.name,"long filename one.txt") && !vfs_close(f));
+    assert(vfs_rename_file(a,b) == VFS_ERR_EXIST);
+    assert(!vfs_rename_file(a,"/mnt/lfn/renamed sample.txt"));
+    assert(!vfs_rename_file("/mnt/lfn/renamed sample.txt","/mnt/moved filename.txt"));
+    assert(!vfs_rename_file("/mnt/moved filename.txt","/mnt/s.txt"));
+    assert(!vfs_stat("/mnt/s.txt",&st) && st.size == 2);
+    assert(!vfs_unlink("/mnt/s.txt") && !vfs_unlink(b));
+    // Include exact multiples of 13, the longest component and slot reuse.
+    for (unsigned n = 9; n <= 63; ++n) {
+        char maxname[80] = "/mnt/lfn/";
+        memset(maxname+9,'a',n);
+        assert(!vfs_open(maxname,CREATE,&f) && !vfs_close(f));
+        assert(!vfs_stat(maxname,&st) && !vfs_unlink(maxname));
+    }
+    for (int i = 0; i < 13; ++i) {
+        snprintf(path,sizeof(path),"/mnt/lfn/f%d",i);
+        assert(!vfs_unlink(path));
+    }
+    assert(!vfs_unlink("/mnt/lfn") && !vfs_unlink("/mnt/gap"));
+    puts("FAT32 long names, fragmented directories, alias collisions and moves passed");
+}
+
 static void exercise_files(void) {
     SysFsInfo before, after;
     VfsFile *f, *other;
@@ -100,7 +177,10 @@ static void exercise_files(void) {
     assert(!vfs_chdir(DIR));
     assert(vfs_umount("/mnt") == VFS_ERR_BUSY);
     assert(!vfs_chdir("/"));
-    assert(vfs_open(DIR "/toolong99.txt",CREATE,&f) == VFS_ERR_NAMETOOLONG);
+    assert(vfs_mkdir(DIR "/toolong99") == VFS_ERR_NAMETOOLONG);
+    assert(vfs_open(DIR "/bad?.txt",CREATE,&f) == VFS_ERR_INVAL);
+    assert(vfs_open(DIR "/trailing.",CREATE,&f) == VFS_ERR_INVAL);
+    assert(vfs_open(DIR "/trailing ",CREATE,&f) == VFS_ERR_INVAL);
     assert(!vfs_open(DIR "/a.bin",CREATE,&f));
     assert(vfs_open(DIR "/A.BIN",CREATE,&other) == VFS_ERR_EXIST);
     assert(vfs_umount("/mnt") == VFS_ERR_BUSY);
@@ -161,6 +241,51 @@ static void exercise_files(void) {
     assert(!vfs_sync() && sim.writes && sim.writes == sim.flushes);
 }
 
+static void save_image(const char* path) {
+    FILE* file = fopen(path,"r+b");
+    assert(file && fwrite(sim.image,1,sizeof(sim.image),file) == sizeof(sim.image));
+    assert(!fclose(file));
+}
+
+static void home_test(const char* path, const char* mode, int ro) {
+    VfsFile* f;
+    SysFsInfo info;
+    VfsStat st;
+    if (!strcmp(mode,"home-invalid") || !strcmp(mode,"home-ambiguous") ||
+        !strcmp(mode,"home-degraded") || !strcmp(mode,"home-foreign")) {
+        int rc = vfs_mount_home();
+        if (!strcmp(mode,"home-invalid")) assert(rc == VFS_ERR_INVAL);
+        else if (!strcmp(mode,"home-ambiguous")) assert(rc == VFS_ERR_BUSY);
+        else assert(rc == 0 && !block_volume("vda1")->ops->write);
+        assert(vfs_stat("/home",&st) == VFS_ERR_NOENT && !sim.writes);
+        assert(!vfs_fsinfo(0,&info));
+        return;
+    }
+    assert(vfs_mount_home() == 1 && vfs_fsinfo(0,&info) == 1);
+    assert(info.read_only == (unsigned)ro && !strcmp(info.path,"/home"));
+    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_BUSY);
+    if (!strcmp(mode,"home-corrupt")) {
+        assert(vfs_stat("/home/My first note.txt",&st) == VFS_ERR_NOENT);
+        assert(!vfs_stat("/home/MYFIRS~1.TXT",&st));
+        assert(vfs_unlink("/home/MYFIRS~1.TXT") == VFS_ERR_ACCESS && !sim.writes);
+        assert(!vfs_umount("/home"));
+        return;
+    }
+    if (!ro) {
+        assert(!vfs_open("/home/My first note.txt",CREATE,&f));
+        assert(vfs_write(f,message,sizeof(message)-1) == sizeof(message)-1);
+        assert(!vfs_close(f) && !vfs_sync());
+    } else {
+        char buf[64];
+        assert(!vfs_open("/home/My first note.txt",VFS_O_RDONLY,&f));
+        assert(vfs_read(f,buf,sizeof(buf)) == sizeof(message)-1);
+        assert(!memcmp(buf,message,sizeof(message)-1) && !vfs_close(f));
+        assert(vfs_unlink("/home/My first note.txt") == VFS_ERR_ACCESS && !sim.writes);
+    }
+    assert(!vfs_umount("/home"));
+    if (!ro) save_image(path);
+}
+
 static void read_only(void) {
     VfsFile* f;
     char data[64];
@@ -175,7 +300,7 @@ static void read_only(void) {
 
 int main(int argc, char** argv) {
     assert(argc == 3);
-    int ro = !strcmp(argv[2],"read");
+    int ro = !strcmp(argv[2],"read") || !strcmp(argv[2],"home-read");
     load_model(&sim,argv[1]);
     sim.phys = 0x123450000ULL;
     sim.dma = pages;
@@ -187,9 +312,18 @@ int main(int argc, char** argv) {
     strcpy(current.cwd,"/");
     assert(!vfs_mount("/",tmpfs_create_root()) && !vfs_mkdir("/mnt"));
     assert(!vfs_mkdir("/other"));
+    if (!strcmp(argv[2],"home-degraded")) sim.image[1024] ^= 1;
+    if (!strcmp(argv[2],"home-invalid")) sim.image[2048*512+13] = 3;
+    if (!strcmp(argv[2],"home-ambiguous")) disks = 2;
+    if (!strcmp(argv[2],"home-corrupt")) sim.image[(2048+32+1120)*512+13] ^= 1;
     block_nodes_init();
     assert(!block_lookup("vda1")->ops->write);
     assert(!block_volume("vda") && block_volume("vda1"));
+    if (!strncmp(argv[2],"home-",5)) {
+        home_test(argv[1],argv[2],ro);
+        return 0;
+    }
+    assert(!vfs_mount_home());
     assert(vfs_umount("/") == VFS_ERR_ACCESS);
     assert(vfs_mount_fat(VOL,"/missing",0) == VFS_ERR_NOENT);
     assert(!vfs_mkdir("/mnt/notempty"));
@@ -200,17 +334,18 @@ int main(int argc, char** argv) {
     assert(!vfs_mount_fat(VOL,"/mnt",0));
     assert(vfs_mount_fat(VOL,"/other",0) == VFS_ERR_BUSY);
     assert(vfs_unlink("/mnt") == VFS_ERR_BUSY);
-    if (!ro) exercise_files();
-    else read_only();
+    if (!ro) {
+        exercise_names();
+        exercise_cache();
+        exercise_files();
+    } else read_only();
     assert(!vfs_umount("/mnt") && allocations == baseline);
     assert(!vfs_mount_fat(VOL,"/mnt",1));
     read_only();
     assert(!vfs_umount("/mnt") && allocations == baseline);
     if (ro) assert(!sim.writes);
     else {
-        FILE* file = fopen(argv[1],"r+b");
-        assert(file && fwrite(sim.image,1,sizeof(sim.image),file) == sizeof(sim.image));
-        fclose(file);
+        save_image(argv[1]);
         assert(!vfs_mount_fat(VOL,"/mnt",0));
         // Zero one new cluster, commit the first FAT copy, fail the mirror.
         VfsFile* f;

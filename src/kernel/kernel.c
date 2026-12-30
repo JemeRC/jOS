@@ -788,6 +788,9 @@ static void vfs_smoke_test(void) {
         PANIC("VFS test failed: mkdir /etc semantics broken");
     }
     if (vfs_mkdir("/mnt") != VFS_OK) PANIC("Cannot create /mnt");
+    int home = vfs_mount_home();
+    if (home > 0) klog_info("vfs", "Mounted persistent FAT32 /home");
+    if (home < 0) klog_warn("vfs", "Could not mount /home (%d), continuing in RAM",home);
     if (vfs_mkdir("/tmp") != VFS_OK) {
         PANIC("VFS test failed: mkdir /tmp failed");
     }
@@ -1714,7 +1717,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.2 FAT32 preview", ARCH_NAME);
+    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.3 storage preview", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

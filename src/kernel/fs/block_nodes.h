@@ -3,6 +3,8 @@
 #include <fs/vfs.h>
 
 void block_nodes_init(void);
+// 1 for a unique opt-in disk, 0 when absent, VFS_ERR_BUSY if ambiguous.
+int block_home(const char** name);
 // Borrowed, boot-lifetime partition handle for filesystem drivers only.
 VfsNode* block_volume(const char* name);
 VfsNode* block_lookup(const char* name);

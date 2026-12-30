@@ -2,7 +2,28 @@
 
 jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha VI.2 FAT32 preview
+## Alpha VI.3 storage preview
+
+Run `make run-home` on the host. This creates a separate `jos-home.img` for
+the x86-64 BIOS guest. In the jOS shell, try the following commands.
+
+```sh
+df
+cd
+pwd
+echo Hello from jOS > 'My first note.txt'
+sync
+```
+
+Close QEMU after `sync` returns. Run `make run-home` again and check the file
+with `cat '/home/My first note.txt'`. Only `/home` persists. The system still
+installs its programs into a RAM filesystem at each boot.
+
+The [math library](jLibC/README.md#user-space-math) is linked into user
+programs on supported floating-point profiles. `make check-math` compares
+the implementation with the host math library.
+
+### Manual FAT32 mount
 
 Use `make run-fat32` for a persistent 37 MiB VirtIO test image, `jos-fat32.img`.
 The x86-64 BIOS guest starts with an empty `/mnt` directory. Run these commands
@@ -27,10 +48,11 @@ cat /mnt/docs/test.txt
 umount /mnt
 ```
 
-The preview supports short ASCII 8.3 names. Only the dedicated test partition
+The preview supports ASCII file names up to 63 characters and 8.3 directory
+names. Only the dedicated test partition
 allows FAT writes. The root filesystem is still volatile. See the [FAT32
 guide](docs/fat32.md) for limits, recovery and tests. Run `make check-fat32`
-on the host or `make check-fat32-qemu` for two boots on each target.
+on the host or `make check-fat32-qemu` for two pairs of boots on each target.
 
 ### Raw sector demo
 
@@ -95,7 +117,7 @@ The kernel manages physical and virtual memory, handles interrupts, schedules ta
 For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b feature/fat32 https://github.com/JemeRC/jOS.git
+git clone -b alpha-vi.3/storage https://github.com/JemeRC/jOS.git
 cd jOS
 make run-bios-64
 ```
@@ -217,13 +239,13 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 
 1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
 2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts and timers. [Driver initialization](src/kernel/drivers/core/init.c) runs before the scheduler starts.
-3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. Regular files in `tmpfs` disappear on reboot. The block nodes under `/dev` expose their backing media.
+3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. Regular files in `tmpfs` disappear on reboot. A unique opt-in jOS Home partition mounts at `/home`. The block nodes under `/dev` expose their backing media.
 4. The kernel installs six native programs, a Linux probe and a Windows probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
 5. After initializing input, the boot task starts `/bin/sh` and waits for it. The shell waits for foreground commands and checks background jobs with `SYS_WAIT_NOHANG`. The recovery console uses the boot task's stack, so starting it requires no new task allocation.
 
 ## Developing jLibC
 
-Run `cpuinfo` in either shell to see the detected hardware and selected user programs. On RV64, one default image selects LP64D, LP64F or software LP64 at boot. Run `make check-cpu check-soft-float check-hard-float` for host tests and `make check-riscv-fp` to exercise all three CPU configurations in QEMU. The [floating-point guide](docs/hard-float.md) explains the selection and how to start implementing math functions.
+Run `cpuinfo` in either shell to see the detected hardware and selected user programs. On RV64, one default image selects LP64D, LP64F or software LP64 at boot. Run `make check-cpu check-soft-float check-hard-float` for host tests and `make check-riscv-fp` to exercise all three CPU configurations in QEMU. The [floating-point guide](docs/hard-float.md) explains the selection and the public math functions exercised at boot.
 
 The user build links jLibC into each native program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
 

@@ -1,8 +1,24 @@
-# FAT32 in Alpha VI.2
+# FAT32 in Alpha VI.3
 
 The persistent filesystem lives on a separate VirtIO partition. The kernel
 still boots into tmpfs and installs its bundled programs there. Each boot
-starts with an empty `/mnt` directory. See the [first-boot example](../README.md#alpha-vi2-fat32-preview).
+starts with an empty `/mnt` directory. The [first-boot example](../README.md#alpha-vi3-storage-preview)
+shows both automatic and manual mounts.
+
+## Persistent home
+
+`make run-home` creates or reuses `jos-home.img`. All of the layout checks
+below apply. The GPT name must also be exactly `jOS Home`. An ordinary
+`jos-fat32.img` stays available for manual mounts. The image generator
+refuses to repurpose one as the other.
+
+A unique matching partition mounts during VFS initialization, read-only
+if the device lacks write support. The shell still starts at `/` and
+defaults `HOME` to `/home` when mounted. Use `cd` or `cd ~` to get there.
+An inherited `HOME` is preserved. If the disk is absent, ambiguous, damaged
+or has a degraded GPT, boot continues using RAM. Check `df` before saving.
+An explicit `umount /home` exposes the empty RAM directory underneath.
+The shell keeps its current environment until changed or restarted.
 
 ## Commands
 
@@ -37,6 +53,12 @@ backend with flush. The raw partition node remains read-only. Other supported
 partitions mount read-only. The older [raw sector test](storage.md) uses a
 different disk and a two-sector scratch partition that cannot be mounted.
 
+Each mount has a two-way cache with 16 sets of two 512-byte sectors
+(16 KiB of payload). It stores file and directory bytes, with separate
+storage for the in-memory FAT. Cache entries are updated only after
+successful writes. Reserved sectors and FAT mirrors bypass this cache.
+Unmounting releases it, and I/O failure blocks further reads, including hits.
+
 Writes go through the shared storage mutex. The VirtIO driver flushes each
 write. The FAT driver serializes file changes per volume, writes both FAT
 copies when present, initializes new clusters before linking them, and
@@ -54,11 +76,16 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 - 512-byte sectors, one or two mirrored FATs, power-of-two cluster sizes
   through 64 KiB, and 65,525 to 1,048,576 data clusters. The FAT is cached
   in RAM. Mounting scans reachable directories and checks cluster ownership.
-- Short ASCII names with up to eight base characters and three extension
-  characters. Lookup ignores ASCII case. A mixed-case component displays
-  in uppercase. Existing long names are accessible by their short aliases.
-  Creating long names and deleting or moving entries with long-name records
-  are unsupported. Timestamps use the FAT epoch until an RTC is available.
+- Regular files can have up to 63 printable ASCII characters per component.
+  Names with spaces must be quoted in the shell. Trailing dots, trailing
+  spaces and FAT-reserved characters are rejected. Long names have a short
+  alias, e.g. `My first note.txt` also opens as `MYFIRS~1.TXT`. Lookup
+  ignores ASCII case. The directory listing shows a single spelling.
+  Invalid or unsupported long records fall back to their short name and
+  cannot be removed or renamed through that alias.
+- Directories use 8.3 names so the current directory has one spelling apart
+  from case. Mixed-case short components display in uppercase. Timestamps
+  use the FAT epoch until an RTC is available.
 - Regular files support seek, zero-filled gaps, append, truncate, removal
   and moves within one volume without overwriting an existing file.
   Open entries cannot be removed or moved. Directories must be empty to
@@ -73,14 +100,19 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 test uses the actual VirtIO split queue with a modeled controller, the GPT
 reader, block views, VFS and FAT32 driver. A separate Python reader compares
 data, directory entries, cluster ownership, mirrored FATs, FSInfo and disk
-boundaries. Negative tests include a failed second FAT write, a degraded GPT,
+boundaries. The suite also checks eviction, write-through, repeated reads,
+long names crossing fragmented directory clusters, malformed checksums,
+alias collisions and boot selection with multiple or damaged disks.
+Negative tests include a failed second FAT write, a degraded GPT,
 a full-volume request, a cyclic chain and a file sharing the root cluster.
 
-`make check-fat32-qemu` runs the host test and two QEMU sessions each on
+`make check-fat32-qemu` runs the host test and four QEMU sessions each on
 x86-64 BIOS, AArch64 virt and RV64 virt. The first boot creates files and
 copies an ELF onto the volume. The second attaches the same disk read-only
 and reruns the saved program. The harness compares the executable with the
 built ELF and checks the whole image for changes during the read-only run.
+The second pair tests automatic home mounting, shell expansion and reading a
+long file name after a restart with the disk write-protected.
 `make check-architectures` includes this suite.
 
 [Microsoft FAT on-disk format](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)

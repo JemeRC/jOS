@@ -128,10 +128,12 @@ help:
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
 	@echo "  make check-soft-float - Compare software arithmetic with host hardware"
 	@echo "  make check-riscv-fp   - Boot one RV64 image with D, F only and no FPU"
+	@echo "  make run-home        - Start BIOS with a persistent /home test partition"
 	@echo "  make run-fat32       - Start BIOS with a persistent FAT32 test partition"
 	@echo "  make check-fat32     - Test FAT32 with the host VirtIO model"
-	@echo "  make check-fat32-qemu - Test file persistence across boots on three architectures"
+	@echo "  make check-fat32-qemu - Test manual and /home mounts across boots on three architectures"
 	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
+	@echo "  make check-math       - Compare jLibC math with host libm"
 	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
@@ -177,6 +179,10 @@ check-cpu:
 		src/kernel/arch/capabilities.c -o $(BUILD_DIR)/tests/cpu
 	$(BUILD_DIR)/tests/cpu
 	@echo "CPU capability and RISC-V ABI tests passed"
+
+.PHONY: check-math
+check-math:
+	@$(MAKE) -C jLibC math-bench COMPILER="$(HOST_CC)"
 
 .PHONY: check-hard-float
 check-hard-float:
@@ -237,7 +243,7 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-fat32-qemu check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-math check-fat32-qemu check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
@@ -607,11 +613,11 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
-.PHONY: run-fat32
-run-fat32: bios-64
-	python3 -B tests/fat32_image.py jos-fat32.img
+.PHONY: run-fat32 run-home
+run-fat32 run-home: bios-64
+	python3 -B tests/fat32_image.py $(if $(filter run-home,$@),--home) jos-$(@:run-%=%).img
 	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \
-		-drive if=none,id=storage,file=jos-fat32.img,format=raw \
+		-drive if=none,id=storage,file=jos-$(@:run-%=%).img,format=raw \
 		-device virtio-blk-pci,drive=storage,disable-legacy=on $(QEMU_SERIAL)
 
 .PHONY: run-storage

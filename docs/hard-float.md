@@ -54,36 +54,21 @@ hardware line reports features. `FP context` is the state preserved by the
 scheduler, and `User FP` is the selected program set. AVX and RISC-V vector
 features are informational and remain outside the saved context.
 
-## Starting math.h
+## User-space math
 
-Use [jos/fp.h](../jLibC/include/jos/fp.h) from a library
-implementation file. Both primitives select the backend for the user ABI and update the
-exception flags. The public math function can decide how to set `errno`.
-For example, the following wrapper is a starting point for the double version.
+The [public header](../jLibC/include/math.h) and [implementation](../jLibC/src/math)
+are part of jLibC. The archive includes the math sources in hardware
+profiles and on RV64 with software floating point. On RV64 the square root
+helpers use [jos/fp.h](../jLibC/include/jos/fp.h) to select the available
+precision. On x86-64 and AArch64 the soft builds prohibit floating-point
+registers and omit these functions. Kernel code still uses integer operations.
 
-```c
-#include <errno.h>
-#include <jos/fp.h>
-
-#if JOS_HARD_FLOAT || defined(__riscv)
-double example_sqrt(double x) {
-    if (x < 0.0) errno = EDOM;
-    return jos_sqrt(x);
-}
-#endif
-```
-
-The float version calls `jos_sqrtf`. A negative zero must keep its sign.
-Check negative inputs using `__builtin_isnan` and `fetestexcept(FE_INVALID)`.
-Clear prior flags with `feclearexcept(FE_ALL_EXCEPT)` before each independent
-case. Save the original environment with `fegetenv` and restore with `fesetenv`
-after changing rounding modes in tests. `FLT_ROUNDS` reads the current mode.
-
-Add the public declarations to `jLibC/include/math.h`, list the implementation
-in `JLIBC_SRCS`, and prefix standard math symbols in `jLibC/tests/host_prefix.h`
-so the host tests exercise jLibC. Use numeric comparisons while decimal
-formatting and parsing are pending. The two helpers cover binary32 and binary64.
-Extended precision, transcendental functions and a general libm are separate work.
+The [boot test](../user/hard_float.c) calls `sqrt`, `hypot`, `pow` and `round`
+with exactly representable results before checking the per-task rounding
+mode and exception state. The [host comparisons](../jLibC/tests/math_bench.c)
+compile a separate set of prefixed math functions and compare with libm.
+Use `make check-math` for the comparisons and timings. See the [library
+guide](../jLibC/README.md#user-space-math) for precision limits.
 
 ## Verification
 

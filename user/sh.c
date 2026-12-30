@@ -149,7 +149,17 @@ int main(int argc, char** argv) {
     static Command stages[SH_STAGES];
     if (sys_getcwd(sh_cwd, sizeof(sh_cwd)) < 0) return 1;
     sh_env_refresh();
-    if (!sh_var("HOME")) sys_env_set("HOME", "/");
+    if (!sh_var("HOME")) {
+        SysFsInfo info;
+        const char* home = "/";
+        for (UINT64 i = 0; sys_call6(SYS_FSINFO,i,(UINT64)&info,0,0,0,0) == 1; ++i) {
+            if (!u_strcmp(info.path,"/home")) {
+                home = "/home";
+                break;
+            }
+        }
+        sys_env_set("HOME",home);
+    }
     if (!sh_var("PATH")) sys_env_set("PATH", "/bin");
     if (!sh_var("USER")) sys_env_set("USER", "jos");
     sh_env_refresh();

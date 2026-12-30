@@ -20,6 +20,19 @@ typedef struct FatNode {
     struct FatNode* next;
 } FatNode;
 
+// Cache data and directory sectors only. LBA zero (the boot sector) is
+// never in this range, so zero-filled tags mean empty on every new mount.
+#define FAT_CACHE_SETS 16U
+typedef struct {
+    UINT32 lba;
+    UINT8 bytes[FAT_SECTOR];
+} FatSector;
+
+typedef struct {
+    FatSector way[2];
+    unsigned victim;
+} FatCacheSet;
+
 struct FatVolume {
     Mutex lock;
     VfsNode* device;
@@ -29,6 +42,7 @@ struct FatVolume {
     UINT32 limit, free_count, hint, info, backup_info;
     UINT32* fat;
     int read_only, failed, dirty;
+    FatCacheSet cache[FAT_CACHE_SETS];
 };
 
 // All supported targets are little-endian. Directory fields are unaligned.

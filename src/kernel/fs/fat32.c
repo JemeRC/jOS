@@ -1,19 +1,15 @@
-// FAT32 short-name directories and file operations. All methods except
+// FAT32 directories and file operations. All methods except
 // release of the mount root take the volume mutex. No method re-enters VFS.
 #include <fs/fat32_internal.h>
+#include <fs/fat32_names.h>
 
 typedef struct {
     UINT8 data[32];
     UINT64 slot;
-    int lfn;
-    UINT32 end_cluster;      // Nonzero when insertion consumes a directory terminator
+    LongName lfn;
 } Entry;
 
 static const VfsOps dir_ops, file_ops, read_ops;
-
-static UINT8 upper(UINT8 c) {
-    return c >= 'a' && c <= 'z' ? (UINT8)(c-'a'+'A') : c;
-}
 
 static int encode(const char* name, UINT8* e) {
     unsigned i = 0, ext = 0;
@@ -65,13 +61,12 @@ static int put_entry(FatVolume* v, UINT64 slot, const UINT8* e) {
     return fat_write_sector(v,sector,page);
 }
 
-// Search by short name, or by visible index for readdir. Remember the first
-// free slot but finish duplicate detection before allowing a creation.
-static int find(FatNode* dir, const UINT8* name, UINT64 index, Entry* result) {
+// Search both spellings of a regular file. Only expose short names for
+// directories so a live cwd always has one case-insensitive spelling.
+static int find(FatNode* dir, const char* name, UINT64 index, Entry* result) {
     FatVolume* v = dir->volume;
     UINT8 page[512];
-    int lfn = 0;
-    *result = (Entry){0};
+    LongName lfn = {0};
     for (UINT32 c = dir->cluster; c < FAT_EOC; c = next_cluster(v,c)) {
         for (UINT32 s = 0; s < v->spc; ++s) {
             UINT32 lba = cluster_sector(v,c)+s;
@@ -79,53 +74,118 @@ static int find(FatNode* dir, const UINT8* name, UINT64 index, Entry* result) {
             for (unsigned i = 0; i < 512; i += 32) {
                 UINT8* e = page+i;
                 UINT64 slot = (UINT64)lba*512+i;
-                if (!e[0] || e[0] == 0xe5) {
-                    if (!result->slot && !lfn) result->slot = slot;
-                    if (!e[0]) {
-                        // When replacing an end marker keep a marker after it.
-                        if (result->slot == slot) result->end_cluster = c;
-                        if (lfn && !result->slot) return VFS_ERR_IO;
-                        return VFS_ERR_NOENT;
+                if (!e[0]) return VFS_ERR_NOENT;
+                if (e[0] == 0xe5) { lfn.count = 0; continue; }
+                if (e[11] == 0x0f) { lfn_read(&lfn,e,slot); continue; }
+                if (!(e[11] & 8) && e[0] != '.') {
+                    if (lfn.count > 0 && (lfn.next || lfn.checksum != lfn_checksum(e) ||
+                        (e[11] & FAT_DIR) || !valid_name(lfn.text))) lfn.count = -1;
+                    char alias[13];
+                    decode(e,alias);
+                    if (name ? name_equal(name,alias) ||
+                               (lfn.count > 0 && name_equal(name,lfn.text)) : !index--) {
+                        memcpy(result->data,e,32);
+                        result->slot = slot;
+                        result->lfn = lfn;
+                        return 0;
                     }
-                    lfn = 0;
-                    continue;
                 }
-                if (e[11] == 0x0f) { lfn = 1; continue; }
-                if (!(e[11] & 8) && e[0] != '.' &&
-                    (name ? !memcmp(name,e,11) : !index--)) {
-                    memcpy(result->data,e,32);
-                    result->slot = slot;
-                    result->lfn = lfn;
-                    return 0;
-                }
-                lfn = 0;
+                lfn.count = 0;
             }
         }
     }
     return VFS_ERR_NOENT;
 }
 
-static int reserve_slot(FatNode* dir, Entry* hole) {
+// A set requires up to six consecutive entries in directory order. Extend
+// by at most one cluster (at least sixteen entries) if no run is long enough.
+static int reserve_slots(FatNode* dir, Entry* e, unsigned keep_free) {
     FatVolume* v = dir->volume;
-    if (hole->slot) {
-        if (hole->end_cluster) {
-            UINT32 c = hole->end_cluster;
-            UINT64 following = hole->slot+32;
-            if (following == (UINT64)(cluster_sector(v,c)+v->spc)*512) {
-                c = next_cluster(v,c);
-                if (c >= FAT_EOC) return 0;
-                following = (UINT64)cluster_sector(v,c)*512;
+    UINT8 page[512];
+    unsigned have = 0;
+    int tail = 0, orphan = 0;
+    UINT32 c = dir->cluster;
+    for (;;) {
+        for (UINT32 s = 0; s < v->spc; ++s) {
+            UINT32 lba = cluster_sector(v,c)+s;
+            if (!tail && fat_read_sector(v,lba,page)) return VFS_ERR_IO;
+            for (unsigned i = 0; i < 512; i += 32) {
+                UINT8* item = page+i;
+                if (!tail && !item[0]) {
+                    if (orphan) return VFS_ERR_IO;
+                    tail = 1;
+                }
+                if (!tail && (item[0] != 0xe5 || orphan)) {
+                    have = 0;
+                    orphan = item[0] != 0xe5 && item[11] == 0x0f;
+                    continue;
+                }
+                UINT64 slot = (UINT64)lba*512+i;
+                if (have < (unsigned)e->lfn.count) {
+                    e->lfn.slot[have++] = slot;
+                    continue;
+                }
+                e->slot = slot;
+                if (!tail) return 0;
+                // Keep a terminator after the new set. Old directory bytes
+                // beyond the previous terminator need not have been zero.
+                UINT64 following = slot+32;
+                if (following == (UINT64)(cluster_sector(v,c)+v->spc)*512) {
+                    UINT32 next = next_cluster(v,c);
+                    if (next >= FAT_EOC) return 0;
+                    following = (UINT64)cluster_sector(v,next)*512;
+                }
+                UINT8 end[32] = {0};
+                return put_entry(v,following,end);
             }
-            UINT8 end[32] = {0};
-            return put_entry(v,following,end);
         }
-        return 0;
+        if (next_cluster(v,c) >= FAT_EOC) {
+            if (orphan) return VFS_ERR_IO;
+            if (v->free_count <= keep_free) return VFS_ERR_NOSPC;
+            int rc = fat_extend(v,&c,2);
+            if (rc) return rc;
+            tail = 1;
+        }
+        c = next_cluster(v,c);
     }
-    UINT32 last = dir->cluster;
-    while (next_cluster(v,last) < FAT_EOC) last = next_cluster(v,last);
-    int rc = fat_extend(v,&last,2);
-    if (!rc) hole->slot = (UINT64)cluster_sector(v,next_cluster(v,last))*512;
-    return rc;
+}
+
+static int prepare_name(FatNode* dir, const char* name, int directory, Entry* e) {
+    if (!valid_name(name)) return VFS_ERR_INVAL;
+    int rc = encode(name,e->data);
+    if (!rc || directory) return rc;
+    size_t n = strlen(name);
+    e->lfn.count = (int)((n+12)/13);
+    memcpy(e->lfn.text,name,n+1);
+    for (unsigned suffix = 1; suffix <= 999999; ++suffix) {
+        char alias[13];
+        Entry match;
+        short_alias(name,suffix,e->data);
+        decode(e->data,alias);
+        rc = find(dir,alias,0,&match);
+        if (rc == VFS_ERR_NOENT) return 0;
+        if (rc) return rc;
+    }
+    return VFS_ERR_NOSPC;
+}
+
+// Publish the short entry last. During removal hide it first.
+static int publish_entry(FatVolume* v, const Entry* e) {
+    UINT8 record[32];
+    for (int i = 0; i < e->lfn.count; ++i) {
+        lfn_build(record,&e->lfn,i,lfn_checksum(e->data));
+        if (put_entry(v,e->lfn.slot[i],record)) return VFS_ERR_IO;
+    }
+    return put_entry(v,e->slot,e->data);
+}
+
+static int erase_entry(FatVolume* v, Entry* e) {
+    e->data[0] = 0xe5;
+    if (put_entry(v,e->slot,e->data)) return VFS_ERR_IO;
+    UINT8 deleted[32] = {0xe5};
+    for (int i = 0; i < e->lfn.count; ++i)
+        if (put_entry(v,e->lfn.slot[i],deleted)) return VFS_ERR_IO;
+    return 0;
 }
 
 static UINT64 inode(FatVolume* v, UINT64 slot) {
@@ -168,12 +228,10 @@ static void release(VfsNode* node) {
 static int lookup(VfsNode* dir, const char* name, VfsNode** out) {
     FatNode* d = dir->fs_data;
     FatVolume* v = d->volume;
-    UINT8 key[32];
-    int rc = encode(name,key);
-    if (rc) return rc;
+    if (!valid_name(name)) return VFS_ERR_INVAL;
     Entry entry;
     mutex_lock(&v->lock);
-    rc = find(d,key,0,&entry);
+    int rc = find(d,name,0,&entry);
     if (!rc) rc = open_entry(v,&entry,out);
     mutex_unlock(&v->lock);
     return rc;
@@ -189,7 +247,8 @@ static int list(VfsNode* dir, UINT64 index, VfsDirent* out) {
         out->ino = inode(v,e.slot);
         out->type = (e.data[11] & FAT_DIR) ? VFS_NODE_DIR : VFS_NODE_FILE;
         out->size = get32(e.data+28);
-        decode(e.data,out->name);
+        if (e.lfn.count > 0) memcpy(out->name,e.lfn.text,strlen(e.lfn.text)+1);
+        else decode(e.data,out->name);
     }
     mutex_unlock(&v->lock);
     return rc == VFS_ERR_NOENT ? 0 : rc ? rc : 1;
@@ -210,16 +269,15 @@ static int create_locked(FatNode* d, const char* name, VfsNodeType type, VfsNode
     if (rc) return rc;
     if (!(d->node.mode & 0200)) return VFS_ERR_ACCESS;
     Entry target, e = {0};
-    rc = encode(name,e.data);
-    if (rc) return rc;
-    rc = find(d,e.data,0,&target);
+    int dir = type == VFS_NODE_DIR;
+    rc = find(d,name,0,&target);
     if (!rc) return VFS_ERR_EXIST;
     if (rc != VFS_ERR_NOENT) return rc;
-    int dir = type == VFS_NODE_DIR;
-    if (v->free_count < (UINT32)(dir + !target.slot)) return VFS_ERR_NOSPC;
-    rc = reserve_slot(d,&target);
+    rc = prepare_name(d,name,dir,&e);
     if (rc) return rc;
-    e.slot = target.slot;
+    if (dir && !v->free_count) return VFS_ERR_NOSPC;
+    rc = reserve_slots(d,&e,dir);
+    if (rc) return rc;
     UINT32 c = 0;
     if (dir) {
         rc = fat_extend(v,&c,1);
@@ -232,12 +290,11 @@ static int create_locked(FatNode* d, const char* name, VfsNodeType type, VfsNode
         if (fat_write_sector(v,cluster_sector(v,c),page)) return VFS_ERR_IO;
     }
     init_entry(e.data,dir ? FAT_DIR : 0x20,c);
-    rc = put_entry(v,e.slot,e.data);
+    rc = publish_entry(v,&e);
     if (!rc && out) {
         rc = open_entry(v,&e,out);
         if (rc) {
-            e.data[0] = 0xe5;
-            if (put_entry(v,e.slot,e.data) || fat_shrink(v,c,0)) return VFS_ERR_IO;
+            if (erase_entry(v,&e) || fat_shrink(v,c,0)) return VFS_ERR_IO;
         }
     }
     return rc;
@@ -259,12 +316,10 @@ static int change(FatNode* d, const char* name, FatNode* to, const char* new_nam
     int rc = fat_writable(v);
     if (rc) return rc;
     if (!(d->node.mode & 0200) || (to && !(to->node.mode & 0200))) return VFS_ERR_ACCESS;
-    UINT8 key[32];
     Entry e;
-    rc = encode(name,key);
-    if (!rc) rc = find(d,key,0,&e);
+    rc = find(d,name,0,&e);
     if (rc) return rc;
-    if (e.lfn || (e.data[11] & FAT_RO)) return VFS_ERR_ACCESS;
+    if (e.lfn.count < 0 || (e.data[11] & FAT_RO)) return VFS_ERR_ACCESS;
     for (FatNode* h = v->handles; h; h = h->next)
         if (h->slot == e.slot) return VFS_ERR_BUSY;
     UINT32 c = first_cluster(e.data);
@@ -277,19 +332,23 @@ static int change(FatNode* d, const char* name, FatNode* to, const char* new_nam
         if (rc != VFS_ERR_NOENT) return rc;
     }
     if (to) {
-        Entry target;
-        rc = encode(new_name,e.data);
-        if (rc) return rc;
-        rc = find(to,e.data,0,&target);
+        Entry target, moved = {0};
+        rc = find(to,new_name,0,&target);
         if (!rc && target.slot != e.slot) return VFS_ERR_EXIST;
         if (rc && rc != VFS_ERR_NOENT) return rc;
-        if (to->cluster == d->cluster) return put_entry(v,e.slot,e.data);
-        rc = reserve_slot(to,&target);
+        memcpy(moved.data,e.data,32);
+        rc = prepare_name(to,new_name,0,&moved);
         if (rc) return rc;
-        if (put_entry(v,target.slot,e.data)) return VFS_ERR_IO;
+        if (to->cluster == d->cluster && moved.lfn.count == e.lfn.count) {
+            moved.slot = e.slot;
+            memcpy(moved.lfn.slot,e.lfn.slot,sizeof(e.lfn.slot));
+            return publish_entry(v,&moved);
+        }
+        rc = reserve_slots(to,&moved,0);
+        if (rc) return rc;
+        if (publish_entry(v,&moved)) return VFS_ERR_IO;
     }
-    e.data[0] = 0xe5;
-    if (put_entry(v,e.slot,e.data)) return VFS_ERR_IO;
+    if (erase_entry(v,&e)) return VFS_ERR_IO;
     return to ? 0 : fat_shrink(v,c,0);
 }
 

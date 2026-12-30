@@ -1,4 +1,4 @@
-"""Check persistence and direct ELF execution with two fresh jOS instances."""
+"""Check persistence and direct ELF execution with fresh pairs of jOS instances."""
 from functools import partial
 from pathlib import Path
 import sys
@@ -41,6 +41,23 @@ def scenario(command, saved):
     command(b"umount /mnt", b"[OK] umount", prompt=prompt)
 
 
+def home_scenario(command, saved):
+    command(b"df", b"/dev/vda1 FAT32 " + (b"ro" if saved else b"rw"), b"KiB on /home")
+    command(b"echo $HOME", b"\n/home\n")
+    command(b"cd; pwd; cd /", b"\n/home\n")
+    command(b"cd ~; umount /home; cd /", b"resource busy")
+    if not saved:
+        command(b"echo keep-me > '/home/My first note.txt'")
+        command(b"sync")
+    command(b"cat '/home/my first note.txt'", b"\nkeep-me\n")
+    command(b"ls /home", b"My first note.txt")
+    command(b"cat ~/MYFIRS~1.TXT", b"\nkeep-me\n")
+    if saved:
+        command(b"echo denied > '/home/My first note.txt'", b"access denied")
+    command(b"cd /; umount /home")
+    command(b"df", b"No FAT32 volumes mounted")
+
+
 def main(image, arch):
     console = partial(shell_smoke.check_console, scenario=scenario)
     with tempfile.TemporaryDirectory() as tmp:
@@ -58,7 +75,15 @@ def main(image, arch):
             # profile here, so its program comes from the primary build tree.
             elf = (Path(image).parent / "user" / arch / "echo.elf").read_bytes()
             fat32_image.verify(data, {"/docs/test.txt": b"persistent\njOS\n", "/docs/run": elf})
-    print(f"FAT32 persistence and disk ELF passed on {arch}")
+        console = partial(shell_smoke.check_console, scenario=home_scenario)
+        disk.write_bytes(fat32_image.image(home=True))
+        shell_smoke.run_guest(image, arch, str(disk), False, console)
+        first = disk.read_bytes()
+        fat32_image.verify(first, {"/My first note.txt": b"keep-me\n"}, home=True)
+        shell_smoke.run_guest(image, arch, str(disk), True, console)
+        if disk.read_bytes() != first:
+            raise RuntimeError("Read-only home boot modified the FAT32 image")
+    print(f"FAT32 persistence, disk ELF and automatic /home passed on {arch}")
 
 
 if __name__ == "__main__":

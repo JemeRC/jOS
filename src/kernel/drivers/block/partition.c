@@ -28,7 +28,8 @@ static int add(PartitionTable* t, UINT32 number, UINT64 first, UINT64 count, int
         const Partition* p = &t->entries[i];
         if (first < p->first+p->count && p->first < first+count) return BLOCK_INVALID;
     }
-    t->entries[t->used++] = (Partition){ first, count, number, scratch, 0 };
+    t->entries[t->used++] = (Partition){ .first = first, .count = count,
+                                              .number = number, .scratch = scratch };
     return BLOCK_OK;
 }
 
@@ -51,6 +52,11 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
     // Separate type for the 37 MiB FAT32 test disk in tests/fat32_image.py.
     static const UINT8 fat_type[16] = {
         0x4a,0x4f,0x53,0x46,0x41,0x54,0x33,0x42,0x80,0x56,0x4f,0x4c,0x55,0x4d,0x45,0x31
+    };
+    // A name alone never grants access. Only the dedicated FAT32 type,
+    // layout and both intact GPT copies can opt in to a /home mount.
+    static const UINT8 home_name[72] = {
+        'j',0,'O',0,'S',0,' ',0,'H',0,'o',0,'m',0,'e',0
     };
     UINT64 end = disk->count - 1;
     UINT64 lba = backup ? end : 1;
@@ -95,9 +101,11 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
                           disk->count == 4096 && !i && !off && first == 2048 && last == 2049;
             int rc = add(table, (i*512+off)/h->stride + 1, first, last-first+1, scratch);
             if (rc) return rc;
-            table->entries[table->used-1].fat_test =
+            Partition* part = &table->entries[table->used-1];
+            part->fat_test =
                 !memcmp(entry, fat_type, 16) && !le64(entry+48) && disk->count == 75776 &&
                 !i && !off && first == 2048 && last == 73727;
+            part->home = part->fat_test && !memcmp(entry+56,home_name,sizeof(home_name));
             memcpy(guids[table->used-1], entry+16, 16);
         }
     }
@@ -145,6 +153,7 @@ static int scan(const BlockDevice* disk, PartitionTable* table) {
         for (UINT32 i = 0; i < table->used; i++) {
             table->entries[i].scratch = 0;
             table->entries[i].fat_test = 0;
+            table->entries[i].home = 0;
         }
     return BLOCK_OK;
 }

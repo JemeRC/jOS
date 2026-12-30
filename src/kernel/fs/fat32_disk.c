@@ -4,12 +4,39 @@
 
 #define CLUSTER_LIMIT (1U << 20)
 
+// The volume mutex protects each set. Mounts are private until validated.
+// The FAT has its own in-memory representation. Bypass the cache for both
+// mirrors and the reserved area so their reads always reach the device.
+static FatSector* cache_slot(FatVolume* v, UINT32 lba) {
+    if (lba < v->data) return 0;
+    FatCacheSet* set = &v->cache[lba % FAT_CACHE_SETS];
+    unsigned i = set->way[0].lba == lba ? 0 :
+                 set->way[1].lba == lba ? 1 : set->victim;
+    set->victim = i ^ 1U;
+    return &set->way[i];
+}
+
+static void remember(FatSector* slot, UINT32 lba, const void* data) {
+    if (!slot) return;
+    memcpy(slot->bytes, data, FAT_SECTOR);
+    slot->lba = lba;
+}
+
 int fat_read_sector(FatVolume* v, UINT32 lba, void* data) {
-    if (v->failed || lba >= v->sectors ||
-        v->device->ops->read(v->device, (UINT64)lba*512, data, 512) != 512) {
+    if (v->failed || lba >= v->sectors) {
         v->failed = 1;
         return VFS_ERR_IO;
     }
+    FatSector* slot = cache_slot(v,lba);
+    if (slot && slot->lba == lba) {
+        memcpy(data,slot->bytes,FAT_SECTOR);
+        return 0;
+    }
+    if (v->device->ops->read(v->device, (UINT64)lba*512, data, 512) != 512) {
+        v->failed = 1;
+        return VFS_ERR_IO;
+    }
+    remember(slot,lba,data);
     return 0;
 }
 
@@ -23,6 +50,8 @@ int fat_write_sector(FatVolume* v, UINT32 lba, const void* data) {
         v->failed = 1;
         return VFS_ERR_IO;
     }
+    // Write through first, then publish the new bytes to readers.
+    remember(cache_slot(v,lba),lba,data);
     return 0;
 }
 
