@@ -9,7 +9,7 @@
 // ==============================================================================
 
 #include <syscall/syscall.h>
-#include <syscall/linux.h>
+#include <compat/linux/syscalls.h>
 
 #include <arch/time.h>
 #include <arch/user_abi.h>

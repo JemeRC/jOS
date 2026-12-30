@@ -1,6 +1,6 @@
 // Fixed-base PE32+ console profile. All file offsets and RVAs are decoded
 // bytewise so the same parser works on targets with strict alignment.
-#include <exec/pe64.h>
+#include <compat/windows/pe64.h>
 #include <arch/user_abi.h>
 #include <lib/string.h>
 #include <mm/pmm.h>

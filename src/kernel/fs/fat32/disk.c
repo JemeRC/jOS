@@ -1,6 +1,6 @@
 // FAT32 geometry, chain ownership checks and write-through cluster allocation.
 // FAT entries are cached in memory. All changes are mirrored synchronously.
-#include <fs/fat32_internal.h>
+#include <fs/fat32/internal.h>
 
 #define CLUSTER_LIMIT (1U << 20)
 

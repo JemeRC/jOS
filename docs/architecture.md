@@ -27,9 +27,9 @@ The [shared loader](../src/kernel/exec/exec.c) snapshots up to 8 MiB from the VF
 
 ### Windows console runtime
 
-The [PE planner](../src/kernel/exec/pe_plan.c) checks the [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) before mapping any pages. It supports the preferred image base, 4 KiB section alignment, an image of up to 8 MiB, 32 sections and 128 named imports from `KERNEL32.dll`. It rejects writable executable sections and conflicts with the user stack, heap and runtime. There is no rebasing, TLS, delay loading, CLR or support for arbitrary DLLs.
+The [PE planner](../src/kernel/compat/windows/pe_plan.c) checks the [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) before mapping any pages. It supports the preferred image base, 4 KiB section alignment, an image of up to 8 MiB, 32 sections and 128 named imports from `KERNEL32.dll`. It rejects writable executable sections and conflicts with the user stack, heap and runtime. There is no rebasing, TLS, delay loading, CLR or support for arbitrary DLLs.
 
-The [mapper](../src/kernel/exec/pe64.c) loads a bundled ELF runtime at `0x02800000` in the same user address space as the PE image. It fills import slots from the runtime's read-only export table before mapping each page with its final permissions. The runtime starts with the PE entry address followed by argc, argv pointers and a null pointer. It reconstructs a byte-string command line and calls the PE entry point using the guest calling convention.
+The [mapper](../src/kernel/compat/windows/pe64.c) loads a bundled ELF runtime at `0x02800000` in the same user address space as the PE image. It fills import slots from the runtime's read-only export table before mapping each page with its final permissions. The runtime starts with the PE entry address followed by argc, argv pointers and a null pointer. It reconstructs a byte-string command line and calls the PE entry point using the guest calling convention.
 
 The [user runtime](../user/windows/runtime.c) translates these calls to jOS operations.
 
@@ -56,7 +56,7 @@ The [ELF loader](../src/kernel/exec/elf64.c) accepts matching static ET_EXEC fil
 
 Native x86-64 programs retain `int 0x80`. Linux entry switches to the active kernel stack and builds an interrupt frame for `iretq`. The entry scratch slot is single-CPU only. Move this state to per-CPU storage before enabling SMP. AArch64 and RV64 share their existing native trap paths with Linux tasks.
 
-The [adapter](../src/kernel/syscall/linux.c) translates an allowlist into shared operations using the checked user-copy path. Unknown calls return `-ENOSYS`. For example, Linux x86-64 call 0 means read while native call 0 means exit. No unknown number falls through to the native table.
+The [adapter](../src/kernel/compat/linux/syscalls.c) translates an allowlist into shared operations using the checked user-copy path. Unknown calls return `-ENOSYS`. For example, Linux x86-64 call 0 means read while native call 0 means exit. No unknown number falls through to the native table.
 
 ## Linux syscall coverage
 

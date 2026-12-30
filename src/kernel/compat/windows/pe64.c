@@ -1,6 +1,6 @@
 // The trusted ELF runtime owns the initial user stack. PE sections coexist
 // in the same address space, mapped once at their preferred base.
-#include <exec/pe64.h>
+#include <compat/windows/pe64.h>
 #include <exec/elf64.h>
 #include <arch/user_abi.h>
 #include <lib/string.h>

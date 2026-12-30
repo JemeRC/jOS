@@ -4,7 +4,7 @@
 #include <fs/system.h>
 extern const UserImage g_sh_images[];
 #include <exec/elf64.h>
-#include <exec/pe64.h>
+#include <compat/windows/pe64.h>
 #include <arch/user_abi.h>
 #include <mm/pmm.h>
 #include <mm/vmm_arch.h>

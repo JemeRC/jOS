@@ -1,7 +1,7 @@
 #ifndef JOS_FAT32_INTERNAL_H
 #define JOS_FAT32_INTERNAL_H
 
-#include <fs/fat32.h>
+#include <fs/fat32/fat32.h>
 #include <lib/string.h>
 #include <mm/kheap.h>
 

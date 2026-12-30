@@ -1,31 +1,30 @@
-/* File: ./src/kernel/linker_64.ld */
+/* File: ./src/kernel/arch/aarch64/kernel.ld */
 /* ==============================================================================
- * jOS x86_64 Kernel Linker Script
- * Target:      x86_64 (ELF64, Higher-Half -mcmodel=kernel)
- * Description: Maps virtual addresses (VMA) in the top -2 GiB higher-half
- *              range down to physical load addresses (LMA) starting at 2 MiB
- *              (0x00200000). Aligns .text, .rodata, and .data/.bss strictly to
- *              4 KiB page boundaries so vmm.c can apply RX / RO+NX / RW+NX.
+ * jOS AArch64 Kernel Linker Script
+ * Target:      AArch64 (ELF64 Little-Endian, Higher-Half TTBR1)
+ * Description: Maps virtual addresses (VMA) in the top -2 GiB TTBR1 range down
+ *              to physical load addresses (LMA) starting at 0x40080000 (QEMU
+ *              'virt' RAM base 0x40000000 + 512 KiB offset). Aligns .text,
+ *              .rodata, and .data/.bss strictly to 4 KiB pages for VMM rights.
  * ============================================================================== */
 
 /* Entry symbol executed by the bootloader after jumping into the kernel. */
 ENTRY(_start)
 
 /* Output ELF binary format and target machine architecture. */
-OUTPUT_FORMAT(elf64-x86-64)
-OUTPUT_ARCH(i386:x86-64)
+OUTPUT_FORMAT(elf64-littleaarch64)
+OUTPUT_ARCH(aarch64)
 
-/* Constant VMA - LMA delta: 0xFFFFFFFF80200000 - 0xFFFFFFFF80000000 = 0x200000. */
-KERNEL_VIRT_OFFSET = 0xFFFFFFFF80000000;
+/* Constant VMA - LMA delta: 0xFFFFFFFF80080000 - 0xFFFFFFFF40000000 = 0x40080000. */
+KERNEL_VIRT_OFFSET = 0xFFFFFFFF40000000;
 
 SECTIONS
 {
     /* ==========================================================================
      * 0. KERNEL BASE ADDRESS
      * ==========================================================================
-     * Higher-half virtual address (physical 2 MiB mark, safely above the legacy
-     * 1 MiB x86 BIOS/VGA/real-mode region). */
-    . = 0xFFFFFFFF80200000;
+     * Higher-half virtual address (QEMU virt physical 0x40080000). */
+    . = 0xFFFFFFFF80080000;
     _kernel_start = .;
 
     /* ==========================================================================
@@ -48,7 +47,7 @@ SECTIONS
      * 2. READ-ONLY DATA (.rodata : Read-Only + NX)
      * ==========================================================================
      * Separated onto its own 4 KiB page(s) so writes to constants or strings
-     * trigger a Page Fault instead of silently corrupting kernel memory. */
+     * trigger a Data Abort instead of silently corrupting kernel memory. */
     _rodata_start = .;
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
@@ -97,8 +96,8 @@ SECTIONS
     /* ==========================================================================
      * 4. DISCARDED METADATA
      * ==========================================================================
-     * Strip C++ unwind tables, build-ID notes, and compiler comment strings
-     * that serve no purpose in a freestanding kernel image. */
+     * Strip unwind tables, build-ID notes, and compiler comment strings unused
+     * in a freestanding kernel image. */
     /DISCARD/ :
     {
         *(.eh_frame)

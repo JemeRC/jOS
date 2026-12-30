@@ -26,6 +26,21 @@ void console_putc(char c) {
 }
 void console_puts(const char* s) { while (*s) console_putc(*s++); }
 
+// Model the console consuming SGR sequences. The ring must stay plain text.
+static void expect_log(const char* line) {
+    for (const char* s = output; *s;) {
+        if (*s != '\033') {
+            assert(*line && *line++ == *s++);
+            continue;
+        }
+        assert(*++s == '[');
+        ++s;
+        while ((*s >= '0' && *s <= '9') || *s == ';') ++s;
+        assert(*s++ == 'm');
+    }
+    assert(!*line && enabled);
+}
+
 static void logging(void) {
     char text[KLOG_CAPACITY+1];
     kprintf("%05d %llx %%", -42, 0xabULL);
@@ -38,7 +53,10 @@ static void logging(void) {
     klog_debug("test", "hidden");
     assert(!used && enabled);
     klog_info("test", "message\n");
-    assert(!strcmp(output, "[73 ms] [INFO] [test] message\n"));
+    expect_log("[73 ms] [INFO] [test] message\n");
+    size_t plain = klog_snapshot(text, sizeof(text)-1, LOG_INFO);
+    text[plain] = 0;
+    assert(!strcmp(text, "[73 ms] [INFO] [test] message\n"));
     assert(!klog_set_level(LOG_LEVELS) && klog_set_level(LOG_ERROR));
     klog_warn("test", "filtered");
     assert(!strstr(output, "filtered"));
@@ -58,7 +76,7 @@ static void logging(void) {
     assert(lines == KLOG_RECORDS && !klog_snapshot(text, sizeof(text), LOG_INFO));
     used = 0;
     klog_dump(LOG_DEBUG, 1);
-    assert(!strcmp(output, "[73 ms] [DEBUG] [ring] row 66\n") && enabled);
+    expect_log("[73 ms] [DEBUG] [ring] row 66\n");
 }
 
 static void blocks(void) {

@@ -11,7 +11,7 @@
 // ==============================================================================
 
 #include <fs/vfs.h>
-#include <fs/fat32.h>
+#include <fs/fat32/fat32.h>
 #include <fs/block_nodes.h>
 #include <lib/string.h>
 #include <sched/task.h>

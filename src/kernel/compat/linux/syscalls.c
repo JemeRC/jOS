@@ -1,6 +1,6 @@
 // Linux LP64 adapter. Tables contain operation IDs plus one because native
 // SYS_EXIT is zero and unassigned Linux numbers must return ENOSYS.
-#include <syscall/linux.h>
+#include <compat/linux/syscalls.h>
 
 #ifndef JOS_TEST_LINUX_X64
 #include <arch/user_abi.h>
@@ -11,9 +11,9 @@
 
 static const UINT8 operations[] = {
 #if LINUX_ABI_X64
-#include <arch/x86_64/linux_calls.inc>
+#include <compat/linux/x86_64.inc>
 #else
-#include <arch/linux_generic.inc>
+#include <compat/linux/generic.inc>
 #endif
 };
 

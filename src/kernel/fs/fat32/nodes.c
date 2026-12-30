@@ -1,7 +1,7 @@
 // FAT32 directories and file operations. All methods except
 // release of the mount root take the volume mutex. No method re-enters VFS.
-#include <fs/fat32_internal.h>
-#include <fs/fat32_names.h>
+#include <fs/fat32/internal.h>
+#include <fs/fat32/names.h>
 
 typedef struct {
     UINT8 data[32];

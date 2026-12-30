@@ -31,6 +31,8 @@ def check_console(vm, arch="x86_64", verify_saved=False, scenario=None,
                 data.extend(chunk.replace(b"\r", b""))
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"Timed out waiting for {prompt!r}")
+            # Some serial backends forward SGR sequences, others strip them.
+            data = re.sub(rb"\x1b\[[0-9;]*m", b"", data)
             for marker in markers:
                 if marker not in data:
                     raise RuntimeError(f"Missing console output {marker!r}")

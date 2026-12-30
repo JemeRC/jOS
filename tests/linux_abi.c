@@ -1,7 +1,7 @@
 // Test the LP64 translation boundary without executing privileged traps.
 #include <assert.h>
 #include <stdio.h>
-#include <syscall/linux.h>
+#include <compat/linux/syscalls.h>
 
 static UINT64 op, arg[3];
 static long reply;

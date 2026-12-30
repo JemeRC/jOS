@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <exec/pe64.h>
+#include <compat/windows/pe64.h>
 #include <winrt.h>
 
 static void put32(UINT8* p, UINT32 value) {
