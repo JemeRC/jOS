@@ -30,6 +30,30 @@ On x86-64 and AArch64 the soft build uses general registers only. Use the
 integer bit-pattern API in `<jos/soft_float.h>` for that build. Normal C
 `float` and `double` calls on those targets require their hardware ABI.
 
+## Boot selection
+
+The boot CPU determines the native program set installed into `/bin`. A
+default RV64 image contains all three sets. Each is linked against its own
+`crt0.o` and `libc.a`. Setting `USER_FP` limits the highest profile included
+in the image. For example, `make USER_FP=single riscv64` includes LP64F
+and LP64. The main output lives in `build/user`, and additional variants
+live in `build/single/user` and `build/soft/user`. The PE probe stays separate.
+
+The RV64 bootloader passes `misa` from machine mode in `a1` and leaves
+`FS` off. The kernel enables FP only when F is reported and verifies the
+status bits before touching `fcsr`. A zero `misa` selects software. The
+existing RV64IMAC, Zicsr, Zifencei, Sv39, Sstc and QEMU virt platform
+requirements still apply. The loader rejects an ELF whose declared FP ABI
+exceeds the hardware context. ABI flags cannot identify every instruction
+in a third-party binary. Applications must still target the available ISA.
+
+On x86-64, CPUID determines whether the SSE2 and FXSAVE backend is usable.
+AArch64 reads ID_AA64PFR0_EL1 before enabling FP and Advanced SIMD. Run
+`cpuinfo` in either shell or `cat /dev/cpuinfo` in the user shell. The
+hardware line reports features. `FP context` is the state preserved by the
+scheduler, and `User FP` is the selected program set. AVX and RISC-V vector
+features are informational and remain outside the saved context.
+
 ## Starting math.h
 
 Use [jos/fp.h](../jLibC/include/jos/fp.h) from a library
@@ -69,6 +93,7 @@ Run from the repository root.
 make -C jLibC test
 make check-cpu check-hard-float check-soft-float
 make USER_FP=hard check-architectures
+make check-riscv-fp
 ```
 
 1. The host library tests exercise rounding, signed zero, subnormals, infinities,
@@ -83,3 +108,6 @@ make USER_FP=hard check-architectures
    hold a distinct value in a register across sleep traps. Exit codes 50–59 identify failures
    in that test. The register check needs a real jOS trap. A C dispatcher in a
    host simulator can exercise the modes and flags only.
+5. `check-riscv-fp` verifies RV64 ELF flags, then boots the same image on
+   QEMU `rv64`, `rv64,d=false` and `rv64,d=false,f=false` CPUs. Each run
+   checks the selected profile, the process isolation marker and both shells.

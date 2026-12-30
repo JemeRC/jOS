@@ -43,10 +43,18 @@ def check_console(vm, arch="x86_64", verify_saved=False):
         boot = expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
                       b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
                       b"jOS user shell (/bin/sh)")
-        if os.environ.get("USER_FP", "hard") == "hard":
-            if b"Hard-float process isolation passed" not in boot:
-                raise RuntimeError("Missing hard-float boot test")
-        command(b"cpuinfo", b"Architecture:", b"Hardware: fp32=", b"FP context:")
+        maximum = os.environ.get("USER_FP", "hard")
+        if arch != "riscv64" and maximum == "single":
+            maximum = "hard"
+        hardware = os.environ.get("JOS_RV_FP", "hard") if arch == "riscv64" else "hard"
+        profiles = ["soft", "single", "hard"]
+        profile = profiles[min(profiles.index(maximum), profiles.index(hardware))]
+        label = {"hard": b"Hard", "single": b"Mixed", "soft": b"Soft"}[profile]
+        if label + b"-float process isolation passed" not in boot:
+            raise RuntimeError(f"Missing {profile} FP boot test")
+        context = {"hard": b"double", "single": b"single", "soft": b"off"}[hardware]
+        command(b"cpuinfo", b"Architecture: " + arch.encode(), b"Hardware: fp32=",
+                b"FP context: " + context, b"User FP: " + profile.encode())
         command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk",
                 b"pci " if arch == "x86_64" else b"mmio ")
         command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",
@@ -182,9 +190,11 @@ def run_guest(image, arch, disk, verify_saved):
         arm = arch == "aarch64"
         stage = "stage2_aa64.elf" if arm else "stage2_riscv64.elf"
         addr = "0x44000000" if arm else "0x84000000"
+        rv_cpu = {"hard": "rv64", "single": "rv64,d=false",
+                  "soft": "rv64,d=false,f=false"}
         args = [
             "qemu-system-" + arch, "-M", "virt", "-m", "2G",
-            "-cpu", "cortex-a53" if arm else "rv64",
+            "-cpu", "cortex-a53" if arm else rv_cpu[os.environ.get("JOS_RV_FP", "hard")],
             "-display", "none", "-monitor", "none", "-serial", "stdio",
             "-net", "none", "-no-reboot", "-device", "ramfb",
             "-kernel", os.path.join(os.path.dirname(image), stage),

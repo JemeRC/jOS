@@ -85,7 +85,7 @@ LINKER_FLAGS_KERNEL_AA64   = -m aarch64elf -T $(SOURCE_DIR)/kernel/linker_aa64.l
 COMPILER_KERNEL_RISCV64       = clang
 LINKER_KERNEL_RISCV64         = ld.lld
 # Keep kernel code integer-only. switch.S enables F/D locally for the saved
-# user context. Native programs remain separate LP64D ELF files.
+# user context. LP64, LP64F and LP64D user programs are linked separately.
 RV_KERNEL_ABI = -march=rv64imac_zicsr_zifencei -mabi=lp64
 COMPILER_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf $(RV_KERNEL_ABI) -mcmodel=medany \
                                 -g -ffreestanding -Wall -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
@@ -127,6 +127,7 @@ help:
 	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
 	@echo "  make check-soft-float - Compare software arithmetic with host hardware"
+	@echo "  make check-riscv-fp   - Boot one RV64 image with D, F only and no FPU"
 	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
 	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
@@ -222,7 +223,16 @@ check-architectures: check-soft-float check-cpu check-hard-float check-storage c
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 -B tests/riscv_fp.py $(BUILD_DIR) $(USER_FP)
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+
+.PHONY: check-riscv-fp
+check-riscv-fp: check-cpu check-soft-float riscv64
+	python3 -B tests/riscv_fp.py $(BUILD_DIR) $(USER_FP)
+	@set -e; for mode in hard single soft; do \
+		echo "Testing RV64 CPU profile $$mode"; \
+		JOS_RV_FP=$$mode python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64; \
+	done
 
 check-shell: check-storage check-foundation check-exec bios-64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
@@ -323,6 +333,32 @@ KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_risc
 USER_SRC := user
 OUT_DIR := $(BUILD_DIR)/user
 include user/Makefile
+
+# Build independent sets of native ELFs. Each set links its own crt0 and libc.a.
+# The primary set stays in build/user. A lower USER_FP caps the embedded sets.
+FP_MAX = $(if $(filter soft,$(USER_FP)),0,2)
+RV_FP_MAX = $(if $(filter single,$(USER_FP)),1,$(FP_MAX))
+$(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: private ASM_FLAGS_KERNEL_X86_64 += -DJOS_FP_MAX=$(FP_MAX)
+$(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: private ASM_FLAGS_KERNEL_AA64 += -DJOS_FP_MAX=$(FP_MAX)
+$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: private ASM_FLAGS_KERNEL_RISCV64 += -DJOS_FP_MAX=$(RV_FP_MAX)
+
+ifneq ($(USER_FP),soft)
+.PHONY: soft-x86_64 soft-aarch64 soft-riscv64
+soft-x86_64 soft-aarch64 soft-riscv64:
+	@$(MAKE) -C user OUT_DIR=$(abspath $(BUILD_DIR)/soft/user) USER_FP=soft user-$(@:soft-%=%)
+
+$(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: soft-x86_64
+$(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: soft-aarch64
+$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: soft-riscv64
+endif
+ifeq ($(USER_FP),hard)
+.PHONY: single-riscv64
+single-riscv64:
+	@$(MAKE) -C user OUT_DIR=$(abspath $(BUILD_DIR)/single/user) USER_FP=single user-riscv64
+
+$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: single-riscv64
+endif
+
 $(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64) $(call win_inputs,x86_64)
 $(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64) $(call win_inputs,aarch64)
 $(KERNEL_OBJS_RISCV64): Makefile

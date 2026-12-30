@@ -1441,20 +1441,12 @@ static void user_mode_smoke_test(UINT64 hhdm_offset) {
 // 4H. ELF64 LOADER & /bin/hello END-TO-END SMOKE TEST
 // ==============================================================================
 
-extern const UINT8 g_hello_elf_start[];
-extern const UINT8 g_hello_elf_end[];
-extern const UINT8 g_echo_elf_start[];
-extern const UINT8 g_echo_elf_end[];
-extern const UINT8 g_ls_elf_start[];
-extern const UINT8 g_ls_elf_end[];
-extern const UINT8 g_cat_elf_start[];
-extern const UINT8 g_cat_elf_end[];
-extern const UINT8 g_sleep_elf_start[];
-extern const UINT8 g_sleep_elf_end[];
-extern const UINT8 g_sh_elf_start[];
-extern const UINT8 g_sh_elf_end[];
+// Each table emitted by embedded_user.S has one range per CpuFp value.
+typedef struct { const UINT8* start; const UINT8* end; } UserImage;
+extern const UINT8 g_user_fp_max;
+extern const UserImage g_hello_images[], g_echo_images[], g_ls_images[], g_cat_images[];
+extern const UserImage g_sleep_images[], g_sh_images[], g_abi_probe_images[];
 extern const UINT8 g_pe_probe_start[], g_pe_probe_end[];
-extern const UINT8 g_abi_probe_elf_start[], g_abi_probe_elf_end[];
 
 static int install_user_bin(const char* path, const UINT8* start, const UINT8* end) {
     if ((UINT64)end <= (UINT64)start) return VFS_ERR_INVAL;
@@ -1472,35 +1464,40 @@ static int install_user_bin(const char* path, const UINT8* start, const UINT8* e
 static int install_user_bins(void) {
     static const struct {
         const char* path;
-        const UINT8* start;
-        const UINT8* end;
+        const UserImage* images;
     } bins[] = {
-        { "/bin/hello", g_hello_elf_start, g_hello_elf_end },
-        { "/bin/echo",  g_echo_elf_start,  g_echo_elf_end },
-        { "/bin/ls",    g_ls_elf_start,    g_ls_elf_end },
-        { "/bin/cat",   g_cat_elf_start,   g_cat_elf_end },
-        { "/bin/sleep", g_sleep_elf_start, g_sleep_elf_end },
-        { "/bin/probe.exe", g_pe_probe_start, g_pe_probe_end },
-        { "/bin/abi-probe", g_abi_probe_elf_start, g_abi_probe_elf_end },
-        { "/bin/sh",    g_sh_elf_start,    g_sh_elf_end },
+        { "/bin/hello", g_hello_images },
+        { "/bin/echo", g_echo_images },
+        { "/bin/ls", g_ls_images },
+        { "/bin/cat", g_cat_images },
+        { "/bin/sleep", g_sleep_images },
+        { "/bin/abi-probe", g_abi_probe_images },
+        { "/bin/sh", g_sh_images },
     };
+    cpu_caps.user_fp = cpu_select_fp(cpu_caps.fp, (CpuFp)g_user_fp_max);
+    klog_info("cpu", "%s, fp32=%u fp64=%u, user FP=%s", cpu_caps.arch,
+              (unsigned)cpu_caps.fp32, (unsigned)cpu_caps.fp64, cpu_profile(cpu_caps.user_fp));
     int rc = vfs_mkdir("/bin");
     if (rc != VFS_OK && rc != VFS_ERR_EXIST) {
         klog_error("boot", "[ERR] Cannot create /bin (%d)", rc);
         return 0;
     }
     for (UINT32 i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
-        rc = install_user_bin(bins[i].path, bins[i].start, bins[i].end);
+        UserImage image = bins[i].images[cpu_caps.user_fp];
+        rc = install_user_bin(bins[i].path, image.start, image.end);
         if (rc != VFS_OK) {
             klog_error("boot", "[ERR] Cannot install %s (%d)", bins[i].path, rc);
             return 0;
         }
     }
-    return 1;
+    rc = install_user_bin("/bin/probe.exe", g_pe_probe_start, g_pe_probe_end);
+    if (rc != VFS_OK) klog_error("boot", "[ERR] Cannot install /bin/probe.exe (%d)", rc);
+    return rc == VFS_OK;
 }
 
 static int elf64_smoke_test(void) {
-    UINT64 elf_size = (UINT64)g_hello_elf_end - (UINT64)g_hello_elf_start;
+    UserImage hello = g_hello_images[cpu_caps.user_fp];
+    UINT64 elf_size = (UINT64)hello.end - (UINT64)hello.start;
     // Negative parser guard tests (must fail cleanly without leaking pages).
     ExecImage bad_res;
     UINT8 bad_buf[128];
@@ -1510,7 +1507,15 @@ static int elf64_smoke_test(void) {
         PANIC("ELF64 test failed: zeroed header was not rejected");
     }
 
-    memcpy(bad_buf, g_hello_elf_start, sizeof(bad_buf));
+    memcpy(bad_buf, hello.start, sizeof(bad_buf));
+#if defined(__riscv)
+    // Reject a quad ABI before processing any program headers.
+    bad_buf[48] |= 6U;
+    if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != EXEC_ERR_ABI) {
+        PANIC("ELF64 test failed: unsupported floating-point ABI accepted");
+    }
+    bad_buf[48] = hello.start[48];
+#endif
     bad_buf[18] = 0xFFU; // Corrupt e_machine low byte
     bad_buf[19] = 0x00U;
     if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != EXEC_ERR_ARCH) {

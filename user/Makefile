@@ -46,6 +46,9 @@ native_elfs = $(addprefix $(OUT_DIR)/$(1)/,$(addsuffix .elf,$(PROGS)))
 user-programs: $(foreach arch,$(USER_ARCHES),$(call user_elfs,$(arch)))
 
 define user_rules
+.PHONY: user-$(1)
+user-$(1): $(call user_elfs,$(1))
+
 $(JLIBC_OUT)/$(1)/libc.a: $(JLIBC_DEPS) $(JLIBC_OUT)/$(1)/$(FP_STAMP)
 	@$$(MAKE) -C $(JLIBC_DIR) BUILD_DIR=$(JLIBC_OUT) USER_FP=$(USER_FP) $(1)
 
@@ -87,7 +90,10 @@ win_flags_x86_64 = -mno-sse -mno-mmx
 win_flags_aarch64 = -mgeneral-regs-only -ffixed-x18
 win_inputs = $(OUT_DIR)/$(if $(filter riscv64,$(1)),x86_64,$(1))/probe.exe $(if $(filter-out riscv64,$(1)),$(OUT_DIR)/$(1)/winrt.elf)
 
-$(OUT_DIR)/aarch64/windows/runtime.o: USER_CFLAGS_aarch64 += -ffixed-x18
+# One Windows runtime is shared by all profiles, including CPUs without FP.
+$(OUT_DIR)/aarch64/windows/runtime.o $(OUT_DIR)/x86_64/windows/runtime.o: $(USER_SRC)/Makefile
+$(OUT_DIR)/aarch64/windows/runtime.o: USER_CFLAGS_aarch64 += $(win_flags_aarch64)
+$(OUT_DIR)/x86_64/windows/runtime.o: USER_CFLAGS_x86_64 += $(win_flags_x86_64)
 
 define win_rules
 $(OUT_DIR)/$(1)/kernel32.lib: $(USER_SRC)/windows/kernel32.def

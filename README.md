@@ -195,7 +195,7 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 
 ## Developing jLibC
 
-Native programs use hardware floating point by default. Run `make check-hard-float` to test context switching on the host. The [floating-point guide](docs/hard-float.md) explains the three ABIs and how to start implementing math functions.
+Run `cpuinfo` in either shell to see the detected hardware and selected user programs. On RV64, one default image selects LP64D, LP64F or software LP64 at boot. Run `make check-cpu check-soft-float check-hard-float` for host tests and `make check-riscv-fp` to exercise all three CPU configurations in QEMU. The [floating-point guide](docs/hard-float.md) explains the selection and how to start implementing math functions.
 
 The user build links jLibC into each native program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
 
