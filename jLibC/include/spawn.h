@@ -95,6 +95,7 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t* file_actions,
 
 // All posix_spawn* functions return 0 on success or a positive error number
 // directly (they do not return -1).
+// Pass NULL for envp to inherit. Explicit environments require a future ABI.
 int posix_spawn(pid_t* _JLIBC_RESTRICT pid,
                 const char* _JLIBC_RESTRICT path,
                 const posix_spawn_file_actions_t* file_actions,

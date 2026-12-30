@@ -637,14 +637,19 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from
 
 static long sys_wait(int pid, UINT64 out_code_user, UINT64 flags, int from_user) {
     if (flags & ~(UINT64)SYS_WAIT_NOHANG) return SYS_ERR_INVAL;
-    if (flags & SYS_WAIT_NOHANG) {
+    if (pid == 1) return SYS_ERR_NOENT;
+    if (pid != -1 && pid < 2) return SYS_ERR_INVAL;
+    if (out_code_user && check_output(out_code_user, sizeof(int), from_user) != SYS_OK)
+        return SYS_ERR_FAULT;
+    if (pid == -1) {
+        pid = task_wait_any((flags & SYS_WAIT_NOHANG) != 0);
+        if (pid < 0) return SYS_ERR_NOENT;
+        if (!pid) return 0;
+    } else if (flags & SYS_WAIT_NOHANG) {
         int state = task_child_status(pid);
         if (state < 0) return SYS_ERR_NOENT;
         if (!state) return 0;
     }
-    if (pid < 2) return SYS_ERR_INVAL;
-    if (out_code_user && check_output(out_code_user, sizeof(int), from_user) != SYS_OK)
-        return SYS_ERR_FAULT;
 
     int code = 0;
     if (!task_join_code(pid, &code)) {

@@ -49,6 +49,14 @@ The [allocator](src/stdlib/alloc.c) grows the heap in 4 KiB pages using `SYS_BRK
 
 `sys_spawn` inherits only descriptors 0, 1 and 2, skipping any marked `FD_CLOEXEC`. The [shell](../user/shell/pipeline.c) uses `dup2` to connect each child before spawning it and restores its own streams afterwards. See the [boot test](../user/alpha_v.c) for a small example of duplicated pipe descriptors and heap growth.
 
+## Processes and directories
+
+`wait()` and `waitpid(-1, ...)` collect a finished child. Use `waitpid(pid, &status, WNOHANG)` to check without blocking. Zero leaves status untouched. A collected PID returns `ECHILD` on a second wait. The [boot test](../user/alpha_v.c) checks this with a short-lived child.
+
+`posix_spawn` and `posix_spawnp` accept NULL for the inherited environment. Custom environment arrays, nonempty file actions and nonzero spawn flags return `ENOSYS`. An unset PATH uses the default search path. An empty PATH searches the current directory.
+
+`glob`, `ftw` and `nftw` can report resource errors when file descriptors run out. `hcreate` refuses to replace an active table. Call `hdestroy` before creating another one.
+
 ## Current limits
 
 - `tmpfs` files disappear on reboot. `mkdir` accepts the mode for compatibility and the kernel does not enforce permission bits. `rename` moves a regular file within a filesystem and refuses to replace an existing destination.

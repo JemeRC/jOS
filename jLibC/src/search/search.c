@@ -327,7 +327,9 @@ static uint64_t hash_key(const char* s) {
 
 int hcreate(size_t nel) {
     if (g_htable.slots != NULL) {
-        hdestroy();
+        // The global table owns live ENTRY pointers until explicit hdestroy().
+        errno = EBUSY;
+        return 0;
     }
 
     size_t max_items = (nel == 0U) ? 1U : nel;

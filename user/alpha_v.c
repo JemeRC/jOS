@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 int alpha_v_smoke(void) {
@@ -39,5 +41,17 @@ int alpha_v_smoke(void) {
         read(ends[0], data, 1) != 0 || close(ends[0])) return 39;
     if (pipe(ends) || close(ends[0]) || write(ends[1], "x", 1) != -1 ||
         errno != EPIPE || close(ends[1])) return 40;
+    // Check the real SYS_WAIT contract. The child may already have exited.
+    char* args[] = { "sleep", "0", NULL };
+    pid_t pid;
+    if (posix_spawn(&pid, "/bin/sleep", NULL, NULL, args, NULL)) return 42;
+    int status = -1;
+    pid_t got = waitpid(-1, &status, WNOHANG);
+    if (got == 0) {
+        if (status != -1) return 43;
+        got = wait(&status);
+    }
+    if (got != pid || !WIFEXITED(status) || WEXITSTATUS(status)) return 44;
+    if (waitpid(pid, NULL, WNOHANG) != -1 || errno != ECHILD) return 45;
     return 0;
 }

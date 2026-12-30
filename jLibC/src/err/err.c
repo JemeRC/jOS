@@ -26,6 +26,7 @@ static void emit_diag(int include_errno, int saved_errno,
 void vwarn(const char* fmt, va_list ap) {
     int saved = errno;
     emit_diag(1, saved, fmt, ap);
+    errno = saved;
 }
 
 void warn(const char* fmt, ...) {
@@ -36,7 +37,9 @@ void warn(const char* fmt, ...) {
 }
 
 void vwarnx(const char* fmt, va_list ap) {
+    int saved = errno;
     emit_diag(0, 0, fmt, ap);
+    errno = saved;
 }
 
 void warnx(const char* fmt, ...) {

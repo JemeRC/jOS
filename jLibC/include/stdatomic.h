@@ -270,11 +270,19 @@ static inline void atomic_flag_clear(volatile atomic_flag* obj) {
                                   true, (succ), (fail));                         \
     })
 
+// GCC's __atomic builtins count bytes for pointers. Scale only the pointer
+// case and keep both arguments single-evaluation, even for side effects.
+#define _JLIBC_ATOMIC_DELTA(obj, operand)                                    \
+    __builtin_choose_expr(__builtin_classify_type(*(obj)) == 5,             \
+        (size_t)(operand) * sizeof(*__builtin_choose_expr(                  \
+            __builtin_classify_type(*(obj)) == 5, *(obj), (char*)0)),       \
+        (operand))
+
 #define atomic_fetch_add_explicit(obj, operand, order) \
-    __atomic_fetch_add((obj), (operand), (order))
+    __atomic_fetch_add((obj), _JLIBC_ATOMIC_DELTA(obj, operand), (order))
 
 #define atomic_fetch_sub_explicit(obj, operand, order) \
-    __atomic_fetch_sub((obj), (operand), (order))
+    __atomic_fetch_sub((obj), _JLIBC_ATOMIC_DELTA(obj, operand), (order))
 
 #define atomic_fetch_or_explicit(obj, operand, order) \
     __atomic_fetch_or((obj), (operand), (order))

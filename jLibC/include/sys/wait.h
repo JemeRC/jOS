@@ -67,7 +67,7 @@ extern "C" {
 // Waits for any child process. Equivalent to waitpid(-1, wstatus, 0).
 pid_t wait(int* wstatus);
 
-// Waits for the child specified by pid. Currently supports options == 0 and
+// Waits for the child specified by pid. Supports options == 0 or WNOHANG and
 // pid > 0 or pid == -1 over the jOS SYS_WAIT syscall.
 pid_t waitpid(pid_t pid, int* wstatus, int options);
 

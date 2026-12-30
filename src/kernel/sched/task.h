@@ -98,6 +98,7 @@ struct Task {
 
     Task*           wait_next;          // Next blocked task in WaitQueue FIFO
     WaitQueue*      waiting_on;         // Queue this task is blocked on (NULL if unqueued)
+    WaitQueue       child_exit;         // Parent waiting for any user child
     WaitQueue       join_waiters;       // Tasks blocked in task_join() for this task
     UINT32          joiner_count;       // Prevents reaping while joiners hold a reference
 };
@@ -125,6 +126,7 @@ int    task_join(int tid);
 int    task_join_code(int tid, int* out_code);
 void   task_reap_dead(void);
 int    task_cwd_in_use(const char* path);
+int    task_wait_any(int nohang);   // -1 no child, 0 running, >0 ready to join
 int    task_child_status(int tid);  // -1 invalid, 0 running, 1 exited
 int    task_interrupt_child(int tid);
 int    task_interrupt_foreground(void);

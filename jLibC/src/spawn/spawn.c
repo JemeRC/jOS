@@ -253,7 +253,6 @@ int posix_spawn(pid_t* restrict pid,
                 const posix_spawnattr_t* restrict attrp,
                 char* const argv[restrict],
                 char* const envp[restrict]) {
-    (void)envp; // jOS SYS_SPAWN currently inherits the parent environment.
 
     if (path == NULL || argv == NULL) {
         return EINVAL;
@@ -261,6 +260,7 @@ int posix_spawn(pid_t* restrict pid,
     if (path[0] == '\0') {
         return ENOENT;
     }
+    if (envp != NULL) return ENOSYS; // SYS_SPAWN can only inherit the environment.
     int opt_err = validate_spawn_options(file_actions, attrp);
     if (opt_err != 0) {
         return opt_err;
@@ -336,6 +336,7 @@ int posix_spawnp(pid_t* restrict pid,
     if (file[0] == '\0') {
         return ENOENT;
     }
+    if (envp != NULL) return ENOSYS; // SYS_SPAWN can only inherit the environment.
     int opt_err = validate_spawn_options(file_actions, attrp);
     if (opt_err != 0) {
         return opt_err;
@@ -346,7 +347,7 @@ int posix_spawnp(pid_t* restrict pid,
 
     int saved_errno = errno;
     const char* path_env = getenv("PATH");
-    if (path_env == NULL || path_env[0] == '\0') {
+    if (path_env == NULL) {
         path_env = _PATH_DEFPATH;
     }
 

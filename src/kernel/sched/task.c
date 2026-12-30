@@ -199,6 +199,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     t->quantum_left = g_quantum_ticks;
     t->exit_code    = 0;
     wq_init(&t->join_waiters);
+    wq_init(&t->child_exit);
     t->sp           = arch_task_stack_init(stack_top, task_trampoline_entry);
     return (int)slot;
 }
@@ -630,6 +631,9 @@ void task_exit_code(int code) {
     g_current->state     = TASK_DEAD;
     g_need_resched       = 0;
     wq_wake_all_locked(&g_current->join_waiters);
+    Task* parent = &g_tasks[g_current->parent_id % SCHED_MAX_TASKS];
+    if (!g_current->detached && parent->used && parent->id == g_current->parent_id)
+        wq_wake_all_locked(&parent->child_exit);
     sched_schedule_locked();
     arch_halt_forever();
 }
@@ -662,6 +666,30 @@ static Task* user_child_locked(int tid) {
     return t;
 }
 
+// Single-threaded processes own their joinable children until task_join_code.
+int task_wait_any(int nohang) {
+    UINT64 flags = arch_irq_save();
+    for (;;) {
+        int found = 0;
+        for (UINT32 i = 2; i < SCHED_MAX_TASKS; ++i) {
+            Task* child = user_child_locked((int)g_tasks[i].id);
+            if (!child) continue;
+            if (child->state == TASK_DEAD) {
+                int tid = (int)child->id;
+                arch_irq_restore(flags);
+                return tid;
+            }
+            found = 1;
+        }
+        if (!found || nohang || g_current->interrupted) {
+            arch_irq_restore(flags);
+            return found ? 0 : -1;
+        }
+        // Check and enqueue with interrupts masked to avoid missing an exit.
+        wq_wait_locked(&g_current->child_exit);
+    }
+}
+
 int task_child_status(int tid) {
     UINT64 flags = arch_irq_save();
     Task* t = user_child_locked(tid);
@@ -674,7 +702,8 @@ int task_child_status(int tid) {
 // stack or release a process while it holds a filesystem lock.
 static void interrupt_locked(Task* t) {
     t->interrupted = 1;
-    if (t->pipe_wait && t->waiting_on) wq_wake_all_locked(t->waiting_on);
+    if (t->waiting_on && (t->pipe_wait || t->waiting_on == &t->child_exit))
+        wq_wake_all_locked(t->waiting_on);
     if (t->state == TASK_SLEEPING) {
         t->state = TASK_READY;
         t->wake_ms = 0;

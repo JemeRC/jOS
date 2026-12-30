@@ -11,7 +11,7 @@ INCLUDE_DIR      = include
 TEST_DIR         = tests
 USER_SRC         = ../user
 BUILD_DIR        = ../build/jLibC
-HOST_TEST_DIR    = $(BUILD_DIR)/host-tests
+HOST_TEST_DIR    = $(BUILD_DIR)/host-tests/$(HOST_ARCH)
 
 # ==============================================================================
 # TOOLCHAINS & COMPILATION FLAGS (LLVM / Clang)
@@ -220,7 +220,8 @@ $(LIB_RISCV64): $(LIB_OBJS_RISCV64) archive-riscv64
 # HOST UNIT TEST RULES (ASan + UBSan)
 # ==============================================================================
 HOST_TEST_SRCS = $(JLIBC_SRCS)
-HOST_TEST_ASM  = $(SOURCE_DIR)/setjmp/setjmp_x86_64.S
+HOST_ARCH ?= $(firstword $(subst -, ,$(shell $(COMPILER) -dumpmachine 2>/dev/null)))
+HOST_TEST_ASM  = $(SOURCE_DIR)/setjmp/setjmp_$(HOST_ARCH).S
 HOST_TEST_OBJS = $(patsubst $(SOURCE_DIR)/%.c,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_SRCS)) \
                  $(patsubst $(SOURCE_DIR)/%.S,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_ASM)) \
                  $(HOST_TEST_DIR)/test_runtime.o
@@ -229,6 +230,7 @@ HOST_TEST_BIN        = $(HOST_TEST_DIR)/run_tests
 
 $(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ): Makefile
 
+# Use the host ABI for setjmp even when ARCH selects a cross target.
 test: $(HOST_TEST_BIN)
 	@$(HOST_TEST_BIN)
 

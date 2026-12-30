@@ -219,7 +219,8 @@ static int handle_dir_error(glob_ctx_t* ctx, const char* path, int err) {
     if (ctx->errfunc != NULL && ctx->errfunc(path, err) != 0) {
         return GLOB_ABORTED;
     }
-    if ((ctx->flags & GLOB_ERR) != 0) {
+    if (err == ENOMEM) return GLOB_NOSPACE;
+    if (err == EMFILE || err == ENFILE || (ctx->flags & GLOB_ERR) != 0) {
         return GLOB_ABORTED;
     }
     return 0;
@@ -257,8 +258,11 @@ static int glob_walk(glob_ctx_t* ctx, const char* prefix, const char* pat) {
 
         struct stat st;
         if (stat(cand, &st) != 0) {
+            int err = errno;
+            int rc = (err == ENOENT || err == ENOTDIR) ? 0
+                   : handle_dir_error(ctx, cand, err);
             free(cand);
-            return 0;
+            return rc;
         }
         bool is_dir = S_ISDIR(st.st_mode);
         if (must_be_dir && !is_dir) {

@@ -72,7 +72,7 @@ static const SysDirent dir_entries[] = {
 };
 #define DIR_ENTRY_COUNT (sizeof(dir_entries) / sizeof(dir_entries[0]))
 static size_t dir_pos;
-static int dir_opened, dir_fail_read;
+static int dir_opened, dir_fail_read, child_running;
 
 static long metadata(SysStat* st, UINT64 ino, UINT32 type, UINT64 size) {
     *st = (SysStat){ .ino = ino, .type = type, .size = size };
@@ -260,8 +260,10 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             return 42;
         }
         case SYS_WAIT:
-            if (!spawned || a != 42) return SYS_ERR_NOENT;
-            *(int*)b = 7;
+            if (!spawned || (a != 42 && (int)a != -1)) return SYS_ERR_NOENT;
+            if (child_running && (c & SYS_WAIT_NOHANG)) return 0;
+            spawned = 0;
+            if (b) *(int*)b = 7;
             return 42;
         default: return SYS_ERR_NOSYS;
     }
@@ -772,6 +774,13 @@ static int test_stdatomic_header(void) {
     CHECK(atomic_fetch_add(&ai, 5) == 50 && atomic_load(&ai) == 55);
     CHECK(atomic_fetch_sub(&ai, 3) == 55 && atomic_load(&ai) == 52);
 
+    int items[5];
+    _Atomic(int*) cursor = ATOMIC_VAR_INIT(items);
+    int delta = 2;
+    CHECK(atomic_fetch_add(&cursor, delta++) == items && delta == 3);
+    CHECK(atomic_fetch_sub(&cursor, 1) == items + 2);
+    CHECK(atomic_load(&cursor) == items + 1);
+
     atomic_uint au = ATOMIC_VAR_INIT(0x0FU);
     CHECK(atomic_fetch_or(&au, 0xF0U) == 0x0FU && atomic_load(&au) == 0xFFU);
     CHECK(atomic_fetch_and(&au, 0x3CU) == 0xFFU && atomic_load(&au) == 0x3CU);
@@ -1040,6 +1049,11 @@ static int test_err_header(void) {
     void (*volatile p_verrx)(int, const char*, va_list) = verrx;
     CHECK(p_err && p_verr && p_errx && p_verrx);
 
+    // A failed diagnostic must preserve the error being reported.
+    errno = EINVAL;
+    warnx("closed");
+    CHECK(errno == EINVAL);
+    clearerr(stderr);
     capture_stderr = 1;
 
     err_written = 0;
@@ -1214,11 +1228,19 @@ static int test_wait_header(void) {
     // Option and PID guards.
     int st = 0x55AA;
     CHECK(waitpid(42, &st, 0x100) == -1 && errno == EINVAL && st == 0x55AA);
-    CHECK(waitpid(42, &st, WNOHANG) == -1 && errno == ENOSYS && st == 0x55AA);
+    CHECK(waitpid(42, &st, WUNTRACED) == -1 && errno == ENOSYS && st == 0x55AA);
+    spawned = child_running = 1;
+    CHECK(waitpid(42, &st, WNOHANG) == 0 && st == 0x55AA);
+    CHECK(waitpid(-1, &st, WNOHANG) == 0 && st == 0x55AA);
+    child_running = 0;
+    CHECK(wait(&st) == 42 && WEXITSTATUS(st) == 7);
+    CHECK(waitpid(42, NULL, WNOHANG) == -1 && errno == ECHILD);
+    st = 0x55AA;
     CHECK(waitpid(0, &st, 0) == -1 && errno == ENOSYS && st == 0x55AA);
 
-    // Valid wait (spawned was already set to 1 by system("echo hello")).
-    CHECK(waitpid(42, &st, 0) == 42 && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    spawned = 1;
+    CHECK(waitpid(42, &st, WNOHANG) == 42 && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    spawned = 1;
     CHECK(waitpid(42, NULL, 0) == 42);
 
     // Missing child must map to ECHILD without touching *wstatus.
@@ -1275,6 +1297,16 @@ static int test_spawn_header(void) {
     CHECK(posix_spawn(&child, NULL, NULL, NULL, args, NULL) == EINVAL);
     CHECK(posix_spawn(&child, "", NULL, NULL, args, NULL) == ENOENT);
     CHECK(posix_spawn(&child, "/bin/sh", NULL, NULL, NULL, NULL) == EINVAL);
+
+    char* custom_env[] = { "A=B", NULL };
+    spawned = 0;
+    CHECK(posix_spawn(&child, "/bin/sh", NULL, NULL, args, custom_env) == ENOSYS);
+    CHECK(posix_spawnp(&child, "sh", NULL, NULL, args, custom_env) == ENOSYS);
+    CHECK(!spawned);
+    strcpy(env[2].name, "PATH");
+    env[2].value[0] = 0;
+    CHECK(posix_spawnp(&child, "sh", NULL, NULL, args, NULL) == ENOENT && !spawned);
+    env[2].name[0] = 0;
 
     // posix_spawnp() with explicit path and PATH fallback.
     spawned = 0;
@@ -1383,11 +1415,11 @@ static int test_fnmatch_header(void) {
     return 0;
 }
 
-static const char* g_glob_err_path = NULL;
+static char g_glob_err_path[SYS_PATH_MAX];
 static int g_glob_err_no = 0;
 
 static int test_glob_errcb(const char* epath, int eerrno) {
-    g_glob_err_path = epath;
+    snprintf(g_glob_err_path, sizeof(g_glob_err_path), "%s", epath);
     g_glob_err_no = eerrno;
     return 0;
 }
@@ -1395,6 +1427,10 @@ static int test_glob_errcb(const char* epath, int eerrno) {
 static int test_glob_header(void) {
     glob_t g;
 
+    // Running out of descriptors is a resource failure, not "no match".
+    DIR* held = opendir("/dir");
+    CHECK(held && glob("/dir/*", 0, NULL, &g) == GLOB_ABORTED);
+    CHECK(closedir(held) == 0);
     // Basic wildcard + sorting + GLOB_MARK against mock /dir.
     CHECK(glob("/dir/*", GLOB_MARK, NULL, &g) == 0);
     CHECK(g.gl_pathc == 5U && g.gl_pathv != NULL && g.gl_pathv[5] == NULL);
@@ -1465,19 +1501,19 @@ static int test_glob_header(void) {
     CHECK(glob("/missing/*", GLOB_ERR, test_glob_errcb, &g) == GLOB_NOMATCH);
         
     // GLOB_ERR and errfunc callback on opendir() failure.
-    g_glob_err_path = NULL;
+    g_glob_err_path[0] = 0;
     g_glob_err_no = 0;
     CHECK(glob("/*", GLOB_ERR, test_glob_errcb, &g) == GLOB_ABORTED);
-    CHECK(g_glob_err_path != NULL && !strcmp(g_glob_err_path, "/"));
+    CHECK(!strcmp(g_glob_err_path, "/"));
     CHECK(g_glob_err_no == ENOENT);
     globfree(&g);
         
     // GLOB_ERR and errfunc callback on readdir() failure.
     dir_fail_read = 1;
-    g_glob_err_path = NULL;
+    g_glob_err_path[0] = 0;
     g_glob_err_no = 0;
     CHECK(glob("/dir/*", GLOB_ERR, test_glob_errcb, &g) == GLOB_ABORTED);
-    CHECK(g_glob_err_path != NULL && !strcmp(g_glob_err_path, "/dir"));
+    CHECK(!strcmp(g_glob_err_path, "/dir"));
     CHECK(g_glob_err_no == EINVAL);
     dir_fail_read = 0;
     globfree(&g);
@@ -1534,6 +1570,9 @@ static int test_nftw_cb(const char* fpath,
 }
 
 static int test_ftw_header(void) {
+    DIR* held = opendir("/dir");
+    CHECK(held && ftw("/dir", test_ftw_cb, 1) == -1 && errno == EMFILE);
+    CHECK(closedir(held) == 0);
     CHECK(ftw(NULL, test_ftw_cb, 4) == -1 && errno == EINVAL);
     CHECK(nftw("/dir", NULL, 4, 0) == -1 && errno == EINVAL);
     CHECK(nftw("/dir", test_nftw_cb, 4, 0x100) == -1 && errno == EINVAL);
@@ -1682,6 +1721,7 @@ static int test_search_header(void) {
         ENTRY* r = hsearch(e, ENTER);
         CHECK(r != NULL && r->data == &hvals[i]);
     }
+    CHECK(hcreate(1U) == 0 && errno == EBUSY);
     ENTRY e_dup = { "beta", NULL };
     ENTRY* r_dup = hsearch(e_dup, ENTER);
     CHECK(r_dup != NULL && r_dup->data == &hvals[1]);

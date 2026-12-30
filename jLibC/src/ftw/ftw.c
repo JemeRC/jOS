@@ -134,6 +134,7 @@ static int read_dir_names(const char* access_path,
 
     DIR* dp = opendir(access_path);
     if (dp == NULL) {
+        if (errno == ENOMEM || errno == EMFILE || errno == ENFILE) return -1;
         return 1;
     }
 
