@@ -578,6 +578,30 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
 int vfs_seek(VfsFile* file, long offset, int whence, UINT64* out_pos) {
     if (!file || !file->node) return VFS_ERR_INVAL;
     if (file->node->type == VFS_NODE_PIPE) return VFS_ERR_SPIPE;
+    // A directory position is the index of the next entry, including EOF.
+    if (file->node->type == VFS_NODE_DIR) {
+        if (!file->node->ops || !file->node->ops->readdir) return VFS_ERR_NOSYS;
+        if (whence == VFS_SEEK_CUR && offset == 0) {
+            mutex_lock(&file->lock);
+            if (out_pos) *out_pos = file->offset;
+            mutex_unlock(&file->lock);
+            return VFS_OK;
+        }
+        if (whence != VFS_SEEK_SET || offset < 0) return VFS_ERR_INVAL;
+        mutex_lock(&file->lock);
+        int rc = VFS_OK;
+        if (offset > 0) {
+            VfsDirent previous;
+            int found = file->node->ops->readdir(file->node, (UINT64)offset - 1, &previous);
+            if (found <= 0) rc = found < 0 ? found : VFS_ERR_INVAL;
+        }
+        if (rc == VFS_OK) {
+            file->offset = (UINT64)offset;
+            if (out_pos) *out_pos = file->offset;
+        }
+        mutex_unlock(&file->lock);
+        return rc;
+    }
     int block = file->node->ops && file->node->ops->positioned;
     if (file->node->type != VFS_NODE_FILE && !block) return VFS_ERR_INVAL;
     if (offset == (-VFS_INT64_MAX - 1LL)) return VFS_ERR_INVAL;

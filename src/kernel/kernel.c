@@ -961,6 +961,15 @@ static void vfs_smoke_test(void) {
     while (vfs_readdir(f, &ent) > 0) {
         dev_entries++;
     }
+    if (vfs_seek(f, 0, VFS_SEEK_SET, &pos) || pos ||
+        vfs_readdir(f, &ent) != 1 || strcmp(ent.name, "null") ||
+        vfs_seek(f, 2, VFS_SEEK_SET, &pos) || pos != 2 ||
+        vfs_seek(f, dev_entries + 1, VFS_SEEK_SET, 0) != VFS_ERR_INVAL ||
+        vfs_seek(f, 0, VFS_SEEK_CUR, &pos) || pos != 2 ||
+        vfs_readdir(f, &ent) != 1 || strcmp(ent.name, "console") ||
+        vfs_seek(f, dev_entries, VFS_SEEK_SET, 0) || vfs_readdir(f, &ent) != 0) {
+        PANIC("VFS test failed: directory seek");
+    }
     vfs_close(f);
     if (dev_entries != 5U + block_node_count()) {
         PANIC("VFS test failed: unexpected /dev entry count %u", dev_entries);

@@ -9,6 +9,7 @@
 // ==============================================================================
 
 #include <stdlib.h>
+#include <inttypes.h>
 
 #include <ctype.h>
 #include <errno.h>
@@ -31,86 +32,13 @@ static int digit_value(int ch, int base) {
     return (val >= 0 && val < base) ? val : -1;
 }
 
-static unsigned long long parse_uint_core(const char* nptr, char** endptr,
-                                          int base,
-                                          unsigned long long max_pos,
-                                          unsigned long long max_neg,
-                                          int* out_neg, int* out_overflow,
-                                          int* out_any) {
-    *out_neg      = 0;
-    *out_overflow = 0;
-    *out_any      = 0;
+#define CHAR_TYPE char
+#define PARSE_UINT parse_uint_core
+#include "parse_uint.inc"
 
-    if (nptr == NULL) {
-        if (endptr != NULL) {
-            *endptr = NULL;
-        }
-        return 0ULL;
-    }
-
-    if (base != 0 && (base < 2 || base > 36)) {
-        errno = EINVAL;
-        if (endptr != NULL) {
-            *endptr = (char*)(uintptr_t)nptr;
-        }
-        return 0ULL;
-    }
-
-    const char* p = nptr;
-    while (isspace((unsigned char)*p)) {
-        p++;
-    }
-
-    int neg = 0;
-    if (*p == '+') {
-        p++;
-    } else if (*p == '-') {
-        neg = 1;
-        p++;
-    }
-
-    // Handle optional "0x"/"0X" and leading "0" prefixes according to base.
-    if ((base == 0 || base == 16) && p[0] == '0' &&
-        (p[1] == 'x' || p[1] == 'X') && digit_value((unsigned char)p[2], 16) >= 0) {
-        base = 16;
-        p += 2;
-    } else if (base == 0) {
-        base = (p[0] == '0') ? 8 : 10;
-    }
-
-    unsigned long long ubase    = (unsigned long long)base;
-    unsigned long long limit    = neg ? max_neg : max_pos;
-    unsigned long long cutoff   = limit / ubase;
-    unsigned long long cutlim   = limit % ubase;
-    unsigned long long acc      = 0ULL;
-    int                any      = 0;
-    int                overflow = 0;
-
-    for (;;) {
-        int d = digit_value((unsigned char)*p, base);
-        if (d < 0) {
-            break;
-        }
-        any = 1;
-        if (overflow || acc > cutoff ||
-            (acc == cutoff && (unsigned long long)d > cutlim)) {
-            overflow = 1;
-        } else {
-            acc = (acc * ubase) + (unsigned long long)d;
-        }
-        p++;
-    }
-
-    if (endptr != NULL) {
-        *endptr = (char*)(uintptr_t)(any ? p : nptr);
-    }
-
-    *out_neg      = neg;
-    *out_overflow = overflow;
-    *out_any      = any;
-    return acc;
-}
-
+#define CHAR_TYPE wchar_t
+#define PARSE_UINT parse_wide_core
+#include "parse_uint.inc"
 
 // ==============================================================================
 // 1. INTEGER CONVERSIONS
@@ -241,3 +169,48 @@ double atof(const char* nptr) {
 }
 
 #endif // JLIBC_ENABLE_FLOAT
+
+// jOS targets use 64-bit intmax_t and long long.
+_Static_assert(INTMAX_MAX == LLONG_MAX && UINTMAX_MAX == ULLONG_MAX,
+               "intmax_t must match the long long conversion range");
+
+intmax_t imaxabs(intmax_t value) {
+    return value < 0 ? -value : value;
+}
+
+imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom) {
+    return (imaxdiv_t){ numer / denom, numer % denom };
+}
+
+intmax_t strtoimax(const char* s, char** end, int base) {
+    return strtoll(s, end, base);
+}
+
+uintmax_t strtoumax(const char* s, char** end, int base) {
+    return strtoull(s, end, base);
+}
+
+intmax_t wcstoimax(const wchar_t* s, wchar_t** end, int base) {
+    int neg, overflow, any;
+    const uintmax_t limit = (uintmax_t)INTMAX_MAX + 1U;
+    uintmax_t n = parse_wide_core(s, end, base, INTMAX_MAX, limit, &neg, &overflow, &any);
+    if (!any) return 0;
+    if (overflow) {
+        errno = ERANGE;
+        return neg ? INTMAX_MIN : INTMAX_MAX;
+    }
+    if (!neg) return (intmax_t)n;
+    return n == limit ? INTMAX_MIN : -(intmax_t)n;
+}
+
+uintmax_t wcstoumax(const wchar_t* s, wchar_t** end, int base) {
+    int neg, overflow, any;
+    uintmax_t n = parse_wide_core(s, end, base, UINTMAX_MAX, UINTMAX_MAX,
+                                 &neg, &overflow, &any);
+    if (!any) return 0;
+    if (overflow) {
+        errno = ERANGE;
+        return UINTMAX_MAX;
+    }
+    return neg ? 0U - n : n;
+}

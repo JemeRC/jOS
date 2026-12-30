@@ -3,6 +3,7 @@
 // This file is compiled with the public headers and host_prefix.h, like jLibC.
 #include <internal/syscalls.h>
 #include <assert.h>
+#include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -190,8 +191,9 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
         case SYS_SEEK: {
             if (a == 7) {
                 if (!dir_opened) return SYS_ERR_BADF;
-                long base = c == SEEK_CUR ? (long)dir_pos
-                          : c == SEEK_END ? (long)DIR_ENTRY_COUNT : 0;
+                if (c == SEEK_CUR && b == 0) return (long)dir_pos;
+                if (c != SEEK_SET) return SYS_ERR_INVAL;
+                long base = 0;
                 if ((long)b < -base || (long)b > (long)DIR_ENTRY_COUNT - base)
                     return SYS_ERR_INVAL;
                 dir_pos = (size_t)(base + (long)b);
@@ -345,8 +347,12 @@ static int test_dirent_runtime(void) {
     // Direct fdopendir() ownership transfer.
     int dfd = open("/dir", O_RDONLY);
     CHECK(dfd == 7 && dir_opened);
+    CHECK(lseek(dfd, 1, SEEK_SET) == 1);
     dp = fdopendir(dfd);
-    CHECK(dp && dirfd(dp) == 7);
+    CHECK(dp && dirfd(dp) == 7 && telldir(dp) == 1);
+    ent = readdir(dp);
+    CHECK(ent && !strcmp(ent->d_name, "sub") && telldir(dp) == 2);
+    rewinddir(dp);
     ent = readdir(dp);
     CHECK(ent && !strcmp(ent->d_name, "alpha.txt"));
     CHECK(closedir(dp) == 0 && !dir_opened);

@@ -497,6 +497,14 @@ static int test_inttypes(void) {
     g_j_errno = 0;
     CHECK(j_wcstoimax(L"010", &wend, 0) == 8 && g_j_errno == 0, "wcstoimax octal");
     g_j_errno = 0;
+    const wchar_t* wide = L"  +x";
+    CHECK(j_wcstoimax(wide, &wend, 10) == 0 && wend == wide, "wide no digits");
+    CHECK(j_wcstoimax(L"12\u0133", &wend, 10) == 12 && *wend == 0x133,
+          "wide non-ASCII must not truncate to a digit");
+    g_j_errno = 0;
+    CHECK(j_wcstoumax(L"-184467440737095516160!", &wend, 10) == UINTMAX_MAX &&
+          g_j_errno == J_ERANGE && *wend == L'!', "wide overflow consumes all digits");
+    g_j_errno = 0;
     const wchar_t* wbad = L"123";
     CHECK(j_wcstoimax(wbad, &wend, 37) == 0 && g_j_errno == J_EINVAL &&
           wend == wbad, "wcstoimax bad base");

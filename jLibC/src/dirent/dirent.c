@@ -79,6 +79,9 @@ DIR* fdopendir(int fd) {
         return NULL;
     }
 
+    // A caller may already have consumed entries on this descriptor.
+    off_t position = lseek(fd, 0, SEEK_CUR);
+    if (position < 0) return NULL;
     DIR* dirp = (DIR*)calloc(1U, sizeof(DIR));
     if (!dirp) {
         errno = ENOMEM;
@@ -86,7 +89,7 @@ DIR* fdopendir(int fd) {
     }
 
     dirp->fd    = fd;
-    dirp->index = 0L;
+    dirp->index = (long)position;
     return dirp;
 }
 
