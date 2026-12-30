@@ -1,9 +1,16 @@
+// File: ./user/shell/pipeline.c
 // Launch every stage before waiting. Only descriptors 0..2 cross a spawn.
 #include "sh.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int is_builtin(const char* name) {
-    for (UINT32 i = 0; sh_builtins[i]; i++)
-        if (!u_strcmp(name, sh_builtins[i])) return 1;
+    for (size_t i = 0U; sh_builtins[i]; i++) {
+        if (strcmp(name, sh_builtins[i]) == 0) return 1;
+    }
     return 0;
 }
 
@@ -11,19 +18,20 @@ static long launch(const Command* cmd, UINT32 flags) {
     const char* name = cmd->argv[0];
     const char* const* args = (const char* const*)cmd->argv;
     // Generic ELF headers cannot distinguish both syscall conventions.
-    if (!u_strcmp(name, "linux")) {
+    if (strcmp(name, "linux") == 0) {
         flags |= SYS_SPAWN_LINUX;
         name = *++args;
     }
-    for (const char* p = name; *p; p++) {
-        if (*p == '/') return sys_spawn_flags(name, args, flags);
-    }
+    if (strchr(name, '/') != NULL) return sys_spawn_flags(name, args, flags);
 
     const char* search = sh_var("PATH");
     char path[SYS_PATH_MAX];
     while (sh_path_dir(&search, path)) {
-        UINT32 len = (UINT32)u_strlen(path);
-        if (path[len - 1] != '/') path[len++] = '/';
+        size_t len = strlen(path);
+        if (len == 0U || path[len - 1U] != '/') {
+            if (len + 1U >= sizeof(path)) return SYS_ERR_NAMETOOLONG;
+            path[len++] = '/';
+        }
         if (!sh_copy(path + len, sizeof(path) - len, name)) return SYS_ERR_NAMETOOLONG;
         long pid = sys_spawn_flags(path, args, flags);
         if (pid != SYS_ERR_NOENT && pid != SYS_ERR_NOTDIR) return pid;
@@ -44,79 +52,80 @@ static long launch_builtin(const Command* cmd, UINT32 flags) {
 static void restore(int saved[2]) {
     for (int i = 0; i < 2; i++) {
         if (saved[i] < 0) continue;
-        sys_dup2(saved[i], i);
-        sys_close(saved[i]);
+        (void)dup2(saved[i], i);
+        (void)close(saved[i]);
         saved[i] = -1;
     }
 }
 
 static int redirect(int fd, int source, const char* path, int append, int saved[2]) {
     if (!*path && source < 0) return 0;
-    saved[fd] = (int)sys_fcntl(fd, SYS_F_DUPFD, 3);
-    if (saved[fd] < 0) return sh_error("sh", 0, saved[fd]);
+    saved[fd] = fcntl(fd, F_DUPFD, 3);
+    if (saved[fd] < 0) return sh_errno("sh", NULL, errno);
 
     // Explicit file redirections take precedence over a pipeline endpoint.
     if (*path) {
-        UINT32 mode = fd ? SYS_O_CREAT | SYS_O_WRONLY |
-                           (append ? SYS_O_APPEND : SYS_O_TRUNC) : SYS_O_RDONLY;
-        source = (int)sys_open(path, mode);
-        if (source < 0) return sh_error("sh", path, source);
+        int flags = fd ? (O_CREAT | O_WRONLY | (append ? O_APPEND : O_TRUNC)) : O_RDONLY;
+        do {
+            source = open(path, flags, 0644);
+        } while (source < 0 && errno == EINTR);
+        if (source < 0) return sh_errno("sh", path, errno);
     }
-    long rc = sys_dup2(source, fd);
-    if (*path) sys_close(source);
-    return rc < 0 ? sh_error("sh", path, rc) : 0;
+    int rc = dup2(source, fd);
+    int err = (rc < 0) ? errno : 0;
+    if (*path) (void)close(source);
+    return rc < 0 ? sh_errno("sh", path, err) : 0;
 }
 
-static int validate(Command* stages, UINT32 count, int background) {
+static int validate(Command* stages, size_t count, int background) {
     if (background && sh_job_slots() < count) {
-        u_puts("sh: job table full\n");
+        (void)sh_puts("sh: job table full\n");
         return 1;
     }
-    for (UINT32 i = 0; i < count; i++) {
+    for (size_t i = 0U; i < count; i++) {
         Command* cmd = &stages[i];
         const char* name = cmd->argv[0];
-        if (!*name) return sh_error("sh", 0, SYS_ERR_INVAL);
-        if (!u_strcmp(name, "linux") && (cmd->argc < 2 || !cmd->argv[1][0]))
-            return sh_error("linux", 0, SYS_ERR_INVAL);
+        if (!*name) return sh_errno("sh", NULL, EINVAL);
+        if (strcmp(name, "linux") == 0 && (cmd->argc < 2 || !cmd->argv[1][0]))
+            return sh_errno("linux", NULL, EINVAL);
         if (!is_builtin(name)) continue;
-        if (background || !u_strcmp(name, "exit") ||
-            (count > 1 && ((UINT32)cmd->argc > SYS_ARGC_MAX - 2U ||
-                           !u_strcmp(name, "jobs") || !u_strcmp(name, "wait") ||
-                           !u_strcmp(name, "kill") || !u_strcmp(name, "history"))) ||
+        if (background || strcmp(name, "exit") == 0 ||
+            (count > 1U && ((uint32_t)cmd->argc > SYS_ARGC_MAX - 2U ||
+                            strcmp(name, "jobs") == 0 || strcmp(name, "wait") == 0 ||
+                            strcmp(name, "kill") == 0 || strcmp(name, "history") == 0)) ||
             ((cmd->pipe_next || *cmd->output) &&
-             (!u_strcmp(name, "ps") || !u_strcmp(name, "clear")))) {
-            return sh_error("sh", name, SYS_ERR_INVAL);
+             (strcmp(name, "ps") == 0 || strcmp(name, "clear") == 0))) {
+            return sh_errno("sh", name, EINVAL);
         }
     }
     return 0;
 }
 
-int sh_pipeline(Command* stages, UINT32 count) {
+int sh_pipeline(Command* stages, size_t count) {
     int background = stages[count - 1U].background;
     if (validate(stages, count, background)) return 1;
-    UINT32 flags = (background ? SYS_SPAWN_BACKGROUND : 0) |
-                   (count > 1 ? SYS_SPAWN_PIPELINE : 0);
+    UINT32 flags = (background ? SYS_SPAWN_BACKGROUND : 0U) |
+                   (count > 1U ? SYS_SPAWN_PIPELINE : 0U);
     int pids[SH_STAGES];
-    UINT32 started = 0;
+    size_t started = 0U;
     int previous = -1;
     int status = 1;
 
-    for (UINT32 i = 0; i < count; i++) {
+    for (size_t i = 0U; i < count; i++) {
         Command* cmd = &stages[i];
         int pair[2] = { -1, -1 };
         int saved[2] = { -1, -1 };
         if (cmd->pipe_next) {
-            long rc = sys_pipe(pair);
-            if (rc < 0) {
-                sh_error("pipe", 0, rc);
+            if (pipe(pair) < 0) {
+                sh_errno("pipe", NULL, errno);
                 goto failed;
             }
         }
 
         int bad = redirect(0, previous, cmd->input, 0, saved) ||
                   redirect(1, pair[1], cmd->output, cmd->append, saved);
-        if (previous >= 0) sys_close(previous);
-        if (pair[1] >= 0) sys_close(pair[1]);
+        if (previous >= 0) (void)close(previous);
+        if (pair[1] >= 0) (void)close(pair[1]);
         previous = pair[0];
         if (bad) {
             restore(saved);
@@ -124,7 +133,7 @@ int sh_pipeline(Command* stages, UINT32 count) {
         }
 
         int builtin = is_builtin(cmd->argv[0]);
-        if (count == 1 && builtin) {
+        if (count == 1U && builtin) {
             status = sh_builtin(cmd->argc, cmd->argv);
             restore(saved);
             return status;
@@ -132,41 +141,52 @@ int sh_pipeline(Command* stages, UINT32 count) {
         long pid = builtin ? launch_builtin(cmd, flags) : launch(cmd, flags);
         restore(saved);
         if (pid < 0) {
-            int index = !u_strcmp(cmd->argv[0], "linux") ? 1 : 0;
+            int index = (strcmp(cmd->argv[0], "linux") == 0) ? 1 : 0;
             sh_error("sh", cmd->argv[index], pid);
-            status = pid == SYS_ERR_NOENT ? 127 : 126;
+            status = (pid == SYS_ERR_NOENT) ? 127 : 126;
             goto failed;
         }
         pids[started++] = (int)pid;
     }
 
     if (background) {
-        for (UINT32 i = 0; i < count; i++) sh_add_job(pids[i], stages[i].argv[0]);
+        for (size_t i = 0U; i < count; i++) sh_add_job(pids[i], stages[i].argv[0]);
         return 0;
     }
+
     // The last stage determines the command status. Reap every child.
     int interrupted = 0;
-    for (UINT32 i = 0; i < count; i++) {
-        int code = 1;
-        long waited = sys_wait(pids[i], &code);
-        if (waited != pids[i]) sh_error("wait", stages[i].argv[0], waited);
+    for (size_t i = 0U; i < count; i++) {
+        int raw = 0;
+        pid_t waited;
+        do {
+            waited = waitpid((pid_t)pids[i], &raw, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != (pid_t)pids[i]) {
+            sh_errno("wait", stages[i].argv[0], errno);
+            status = 1;
+            continue;
+        }
+        int code = sh_decode_status(raw);
         if (code == 130) interrupted = 1;
         status = code;
     }
     if (interrupted) {
-        u_puts("^C\n");
+        (void)sh_puts("^C\n");
         return 130;
     }
     if (status) {
-        u_puts("sh: exit status ");
+        (void)sh_puts("sh: exit status ");
         sh_print_number(status);
-        u_puts("\n");
+        (void)sh_puts("\n");
     }
     return status;
 
 failed:
-    if (previous >= 0) sys_close(previous);
-    for (UINT32 i = 0; i < started; i++) sys_kill(pids[i]);
-    for (UINT32 i = 0; i < started; i++) sys_wait(pids[i], 0);
+    if (previous >= 0) (void)close(previous);
+    for (size_t i = 0U; i < started; i++) (void)sys_kill(pids[i]);
+    for (size_t i = 0U; i < started; i++) {
+        while (waitpid((pid_t)pids[i], NULL, 0) < 0 && errno == EINTR) {}
+    }
     return status;
 }

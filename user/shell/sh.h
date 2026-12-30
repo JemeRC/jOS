@@ -1,12 +1,15 @@
+// File: ./user/shell/sh.h
 #ifndef JOS_SH_H
 #define JOS_SH_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include "../jos_user.h"
 
 #define SH_LINE_MAX 256U
-#define SH_HISTORY 16U
-#define SH_JOBS 16U
-#define SH_STAGES 6U
+#define SH_HISTORY  16U
+#define SH_JOBS     16U
+#define SH_STAGES   6U
 
 typedef struct {
     char words[SYS_ARGC_MAX][SYS_ARG_MAX];
@@ -26,8 +29,13 @@ extern char sh_oldpwd[SYS_PATH_MAX];
 extern int sh_status;
 extern const char* const sh_builtins[];
 
-int sh_pipeline(Command* stages, UINT32 count);
-UINT32 sh_job_slots(void);
+int sh_write_all(int fd, const void* buf, size_t len);
+int sh_puts(const char* text);
+int sh_put_u64(uint64_t value);
+int sh_decode_status(int raw);
+
+int sh_pipeline(Command* stages, size_t count);
+size_t sh_job_slots(void);
 void sh_add_job(int pid, const char* name);
 int sh_read_line(char* line);
 void sh_history(void);
@@ -41,6 +49,7 @@ void sh_env_refresh(void);
 int sh_path_dir(const char** cursor, char* out);
 void sh_print_number(long value);
 int sh_error(const char* cmd, const char* path, long err);
-int sh_copy(char* dst, UINT32 capacity, const char* src);
+int sh_errno(const char* cmd, const char* path, int err);
+int sh_copy(char* dst, size_t capacity, const char* src);
 
 #endif

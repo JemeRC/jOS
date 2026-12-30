@@ -4,6 +4,12 @@
 // ==============================================================================
 
 #include "jos_user.h"
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 // Lives in .data (must start initialized to 40).
 static int g_data_val = 40;
@@ -22,51 +28,45 @@ int main(int argc, char** argv) {
     g_bss_val = 58;
     if (g_data_val + g_bss_val != 100) return 12;
 
-    long pid = sys_getpid();
-    if (pid < 2L) return 13;
+    pid_t pid = getpid();
+    if (pid < 2) return 13;
 
-    u_puts("[ELF] Hello from ");
-    if (argc > 0 && argv && argv[0]) {
-        u_puts(argv[0]);
-    } else {
-        u_puts("/bin/hello");
-    }
-    u_puts(" (pid=");
-    u_put_u64((UINT64)pid);
-    u_puts(", uptime=");
-    u_put_u64((UINT64)sys_uptime_ms());
-    u_puts(" ms)\n");
+    const char* prog = (argc > 0 && argv && argv[0]) ? argv[0] : "/bin/hello";
+    printf("[ELF] Hello from %s (pid=%llu, uptime=%llu ms)\n",
+           prog,
+           (unsigned long long)pid,
+           (unsigned long long)sys_uptime_ms());
+    (void)fflush(stdout);
 
     sys_sleep_ms(10ULL);
     sys_yield();
 
     // Exercise VFS file round-trip purely from user mode.
-    if (sys_mkdir("/elftest") != SYS_OK) return 20;
+    if (mkdir("/elftest", 0755) != 0) return 20;
 
-    long fd = sys_open("/elftest/msg.txt", SYS_O_RDWR | SYS_O_CREAT | SYS_O_EXCL);
-    if (fd < 3L) return 21;
+    int fd = open("/elftest/msg.txt", O_RDWR | O_CREAT | O_EXCL, 0644);
+    if (fd < 3) return 21;
 
     const char payload[] = "jOS ELF64 VFS OK";
-    UINT64 plen = (UINT64)(sizeof(payload) - 1U);
-    if (sys_write((int)fd, payload, plen) != (long)plen) return 22;
-    if (sys_seek((int)fd, 0L, SYS_SEEK_SET) != 0L)       return 23;
-    if (sys_read((int)fd, g_rbuf, plen) != (long)plen)   return 24;
+    size_t plen = sizeof(payload) - 1U;
+    if (write(fd, payload, plen) != (ssize_t)plen) return 22;
+    if (lseek(fd, 0, SEEK_SET) != 0)               return 23;
+    if (read(fd, g_rbuf, plen) != (ssize_t)plen)   return 24;
+    if (memcmp(g_rbuf, payload, plen) != 0)        return 25;
 
-    for (UINT64 i = 0ULL; i < plen; i++) {
-        if (g_rbuf[i] != payload[i]) return 25;
-    }
-
-    SysStat st;
-    if (sys_stat("/elftest/msg.txt", &st) != SYS_OK || st.size != plen) {
+    struct stat st;
+    if (stat("/elftest/msg.txt", &st) != 0 || st.st_size != (off_t)plen) {
         return 26;
     }
 
-    if (sys_close((int)fd) != SYS_OK)             return 27;
-    if (sys_unlink("/elftest/msg.txt") != SYS_OK) return 28;
-    if (sys_unlink("/elftest") != SYS_OK)         return 29;
+    if (close(fd) != 0)                  return 27;
+    if (unlink("/elftest/msg.txt") != 0) return 28;
+    if (rmdir("/elftest") != 0)          return 29;
 
     int result = alpha_v_smoke();
     if (result) return result;
-    u_puts("[OK] Alpha V user heap and pipe tests passed\n");
+
+    puts("[OK] Alpha V user heap and pipe tests passed");
+    (void)fflush(stdout);
     return g_data_val + g_bss_val; // 100
 }

@@ -22,6 +22,11 @@ KRNL64_ELF_NAME = 'KRNL64  ELF'
 # TOOLCHAINS & COMPILATION FLAGS (LLVM / Clang + LLD)
 # ==============================================================================
 
+# --- Host Verification Toolchain ---
+HOST_CC                ?= cc
+EXEC_TEST_FLAGS         = -std=c11 -Wall -Wextra -Werror \
+                          -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
+
 # --- Bare-Metal UEFI Bootloader Toolchain (x86_64 / AMD64) ---
 COMPILER_EFI           = clang
 LINKER_EFI             = lld-link
@@ -101,83 +106,99 @@ ARM_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/qemu-efi-aarch64 /usr/sh
 # MAIN USER COMMANDS (PHONY TARGETS)
 # ==============================================================================
 .PHONY: all efi efi-aa64 bios-64 arm64 riscv64 clean help \
-        run-all run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 \
-        debug-efi debug-efi-aa64 debug-bios-64 debug-arm64 debug-riscv64 BUILD_DIR_Setup
+        run-all run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 run-storage \
+        debug-efi debug-efi-aa64 debug-bios-64 debug-arm64 debug-riscv64 \
+        check-efi check-efi-aa64 check-storage check-foundation \
+        check-exec check-abi check-shell check-architectures math-bench
 
 help:
 	@echo "======================================================================"
 	@echo "                     jOS Build System Help                            "
 	@echo "======================================================================"
 	@echo "Build Targets:"
-	@echo "  make all          - Build all bootloader and kernel targets"
-	@echo "  make efi          - Build UEFI x86_64 disk image"
-	@echo "  make efi-aa64     - Build UEFI AArch64 (ARM64) disk image"
-	@echo "  make bios-64      - Build BIOS x86_64 (64-bit) disk image"
-	@echo "  make arm64        - Build Bare-Metal ARM64 disk image"
-	@echo "  make riscv64      - Build Bare-Metal RISC-V 64 disk image"
+	@echo "  make all                 - Build all bootloader and kernel targets"
+	@echo "  make efi                 - Build UEFI x86_64 disk image"
+	@echo "  make efi-aa64            - Build UEFI AArch64 (ARM64) disk image"
+	@echo "  make bios-64             - Build BIOS x86_64 (64-bit) disk image"
+	@echo "  make arm64               - Build Bare-Metal ARM64 disk image"
+	@echo "  make riscv64             - Build Bare-Metal RISC-V 64 disk image"
+	@echo "  make user-programs       - Build all user ELFs, jLibC and PE probes"
+	@echo "  make user-<arch>         - Build user ELFs for x86_64, aarch64 or riscv64"
 	@echo ""
 	@echo "Emulation / Execution Targets (QEMU):"
-	@echo "  make run-all	   - Run all bootloader and kernel targets"
-	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
-	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
-	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
-	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
-	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
-	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
-	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
-	@echo "  make check-abi    - Test both Linux syscall tables on the host"
+	@echo "  make run-all             - Run all bootloader and kernel targets"
+	@echo "  make run-efi             - Run UEFI x86_64 in QEMU"
+	@echo "  make run-efi-aa64        - Run UEFI AArch64 in QEMU"
+	@echo "  make run-bios-64         - Run BIOS 64-bit in QEMU"
+	@echo "  make run-storage         - Boot x86 BIOS with a persistent jOS scratch image"
+	@echo "  make run-arm64           - Run Bare-Metal ARM64 in QEMU"
+	@echo "  make run-riscv64         - Run Bare-Metal RISC-V 64 in QEMU"
+	@echo ""
+	@echo "Verification Targets (Host & QEMU):"
+	@echo "  make check-storage       - Test the block driver, split ring and partitions"
+	@echo "  make check-foundation    - Test kernel diagnostics, discovery and block I/O"
+	@echo "  make check-exec          - Test executable formats and Windows runtime"
+	@echo "  make check-abi           - Test both Linux syscall tables on the host"
+	@echo "  make check-shell         - Check the user shell and jShell via QEMU serial"
 	@echo "  make check-architectures - Run host ABI and three QEMU serial suites"
-	@echo "  make check-shell  - Check the user shell and jShell via QEMU serial (Python 3)"
-	@echo "  make run-arm64    - Run Bare-Metal ARM64 in QEMU"
-	@echo "  make run-riscv64  - Run Bare-Metal RISC-V 64 in QEMU"
+	@echo "  make math-bench          - Run the jLibC math differential & timing harness"
 	@echo ""
 	@echo "Debugging Targets (QEMU):"
-	@echo "  make debug-efi      - Debug UEFI x86_64 (logs to qemu_debug_efi.log)"
-	@echo "  make debug-efi-aa64 - Debug UEFI AArch64 (logs to qemu_debug_efi_aa64.log)"
-	@echo "  make debug-bios-64  - Debug BIOS 64-bit (logs to qemu_debug_64.log)"
-	@echo "  make debug-arm64    - Debug Bare-Metal ARM64 (logs to qemu_debug_arm64.log)"
-	@echo "  make debug-riscv64  - Debug Bare-Metal RISC-V 64 (logs to qemu_debug_riscv64.log)"
+	@echo "  make debug-efi           - Debug UEFI x86_64 (logs to qemu_debug_efi.log)"
+	@echo "  make debug-efi-aa64      - Debug UEFI AArch64 (logs to qemu_debug_efi_aa64.log)"
+	@echo "  make debug-bios-64       - Debug BIOS 64-bit (logs to qemu_debug_64.log)"
+	@echo "  make debug-arm64         - Debug Bare-Metal ARM64 (logs to qemu_debug_arm64.log)"
+	@echo "  make debug-riscv64       - Debug Bare-Metal RISC-V 64 (logs to qemu_debug_riscv64.log)"
 	@echo ""
 	@echo "Utility Targets:"
-	@echo "  make clean        - Remove the build directory ($(BUILD_DIR))"
-	@echo "  make help         - Display this help menu"
+	@echo "  make clean               - Remove the build directory ($(BUILD_DIR))"
+	@echo "  make help                - Display this help menu"
 	@echo "======================================================================"
 
-HOST_CC ?= cc
-.PHONY: check-shell check-architectures check-abi check-exec
-EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
-.PHONY: check-storage
+# ==============================================================================
+# VERIFICATION & BENCHMARK TARGETS (HOST & QEMU)
+# ==============================================================================
 check-storage:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/storage.c \
-		src/kernel/drivers/virtio/queue.c src/kernel/drivers/block/block.c \
-		src/kernel/drivers/block/partition.c src/kernel/fs/block_nodes.c src/kernel/arch/x86_64/virtio_pci.c \
+		$(SOURCE_DIR)/kernel/drivers/virtio/queue.c \
+		$(SOURCE_DIR)/kernel/drivers/block/block.c \
+		$(SOURCE_DIR)/kernel/drivers/block/partition.c \
+		$(SOURCE_DIR)/kernel/fs/block_nodes.c \
+		$(SOURCE_DIR)/kernel/arch/x86_64/virtio_pci.c \
 		-o $(BUILD_DIR)/tests/storage
 	python3 -B tests/storage_image.py --check $(BUILD_DIR)/tests/storage
 
-.PHONY: check-foundation
 check-foundation:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/foundation.c \
-		src/kernel/lib/kprintf.c src/kernel/lib/klog.c \
-		src/kernel/drivers/core/device.c src/kernel/drivers/bus/pci.c src/kernel/drivers/bus/virt_board.c \
-		src/kernel/drivers/bus/firmware.c src/kernel/drivers/virtio/identify.c \
-		src/kernel/drivers/block/block.c src/kernel/drivers/block/ramdisk.c \
+		$(SOURCE_DIR)/kernel/lib/kprintf.c \
+		$(SOURCE_DIR)/kernel/lib/klog.c \
+		$(SOURCE_DIR)/kernel/drivers/core/device.c \
+		$(SOURCE_DIR)/kernel/drivers/bus/pci.c \
+		$(SOURCE_DIR)/kernel/drivers/bus/virt_board.c \
+		$(SOURCE_DIR)/kernel/drivers/bus/firmware.c \
+		$(SOURCE_DIR)/kernel/drivers/virtio/identify.c \
+		$(SOURCE_DIR)/kernel/drivers/block/block.c \
+		$(SOURCE_DIR)/kernel/drivers/block/ramdisk.c \
 		-o $(BUILD_DIR)/tests/foundation
 	$(BUILD_DIR)/tests/foundation
 
 check-exec:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/exec_formats.c src/kernel/exec/pe_plan.c -o $(BUILD_DIR)/tests/exec-formats
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/exec_formats.c \
+		$(SOURCE_DIR)/kernel/exec/pe_plan.c -o $(BUILD_DIR)/tests/exec-formats
 	$(BUILD_DIR)/tests/exec-formats
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/winrt.c -o $(BUILD_DIR)/tests/winrt
 	$(BUILD_DIR)/tests/winrt
 
 check-abi:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=1 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-x64
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -DJOS_TEST_LINUX_X64=1 \
+		tests/linux_abi.c $(SOURCE_DIR)/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-x64
 	$(BUILD_DIR)/tests/linux-x64
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -DJOS_TEST_LINUX_X64=0 \
+		tests/linux_abi.c $(SOURCE_DIR)/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
 check-architectures: check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
@@ -188,7 +209,10 @@ check-architectures: check-storage check-foundation check-abi check-exec bios-64
 
 check-shell: check-storage check-foundation check-exec bios-64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
-	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
+	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
+
+math-bench:
+	@$(MAKE) -C jLibC BUILD_DIR=$(abspath $(BUILD_DIR)/jLibC) math-bench
 
 all: efi efi-aa64 bios-64 arm64 riscv64
 run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
@@ -282,7 +306,7 @@ KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_risc
 
 # Keep the incbin inputs in the same graph as the kernel, including under -j.
 USER_SRC := user
-OUT_DIR := $(BUILD_DIR)/user
+OUT_DIR  := $(BUILD_DIR)/user
 include user/Makefile
 $(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64) $(call win_inputs,x86_64)
 $(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64) $(call win_inputs,aarch64)
@@ -348,7 +372,6 @@ $(BUILD_DIR)/disk_efi.img: $(BUILD_DIR)/BOOTX64.EFI $(BUILD_DIR)/KRNL64.ELF
 	@mcopy -i $@ $(BUILD_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
-.PHONY: check-efi
 check-efi:
 	@test -f "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
@@ -384,7 +407,6 @@ $(BUILD_DIR)/disk_efi_aa64.img: $(BUILD_DIR)/BOOTAA64.EFI $(BUILD_DIR)/KRNL64_AA
 	@mcopy -i $@ $(BUILD_DIR)/BOOTAA64.EFI ::/EFI/BOOT/BOOTAA64.EFI
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_AA64.ELF ::/KRNL64.ELF
 
-.PHONY: check-efi-aa64
 check-efi-aa64:
 	@test -f "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
@@ -511,7 +533,6 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
-.PHONY: run-storage
 run-storage: bios-64
 	python3 -B tests/storage_image.py --reuse jos-scratch.img
 	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \

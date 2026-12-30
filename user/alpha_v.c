@@ -1,9 +1,12 @@
+// File: ./user/alpha_v.c
 // Run from /bin/hello in an actual user address space during boot.
 #include "jos_user.h"
 #include <errno.h>
+#include <spawn.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -16,7 +19,7 @@ int alpha_v_smoke(void) {
     volatile unsigned char* raw = start;
     raw[4097] = 123;
     if (brk(start) || sbrk(8192) != start || raw[4097] != 0 || brk(start)) return 31;
-    if (brk((void*)(SYS_HEAP_LIMIT + 1U)) != -1 || sbrk(0) != start) return 32;
+    if (brk((void*)(uintptr_t)(SYS_HEAP_LIMIT + 1U)) != -1 || sbrk(0) != start) return 32;
 
     const size_t size = 128U * 1024U;
     unsigned char* p = malloc(size);
@@ -33,14 +36,17 @@ int alpha_v_smoke(void) {
     int ends[2];
     struct stat st;
     if (pipe(ends) || fstat(ends[0], &st) || !S_ISFIFO(st.st_mode)) return 37;
+    errno = 0;
     if (lseek(ends[0], 0, SEEK_CUR) != -1 || errno != ESPIPE) return 41;
     int alias = dup(ends[1]);
     if (alias < 0 || close(ends[1]) || write(alias, "abc", 3) != 3 || close(alias)) return 38;
     char data[8];
     if (read(ends[0], data, sizeof(data)) != 3 || memcmp(data, "abc", 3) ||
         read(ends[0], data, 1) != 0 || close(ends[0])) return 39;
+    errno = 0;
     if (pipe(ends) || close(ends[0]) || write(ends[1], "x", 1) != -1 ||
         errno != EPIPE || close(ends[1])) return 40;
+
     // Check the real SYS_WAIT contract. The child may already have exited.
     char* args[] = { "sleep", "0", NULL };
     pid_t pid;
@@ -52,6 +58,7 @@ int alpha_v_smoke(void) {
         got = wait(&status);
     }
     if (got != pid || !WIFEXITED(status) || WEXITSTATUS(status)) return 44;
+    errno = 0;
     if (waitpid(pid, NULL, WNOHANG) != -1 || errno != ECHILD) return 45;
     return 0;
 }
