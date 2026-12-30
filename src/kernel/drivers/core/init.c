@@ -1,4 +1,5 @@
 #include <drivers/core/device.h>
+#include <drivers/virtio/blk.h>
 #include <drivers/bus/discovery.h>
 #include <drivers/block/block.h>
 #include <lib/klog.h>
@@ -40,8 +41,9 @@ void drivers_init(const BootInfo* boot) {
     if (boot->RsdpAddress && !acpi_discover(boot))
         klog_warn("acpi", "Missing or unsupported root table");
     platform_discover(boot);
-    UINT32 candidates = 0;
+    if (virtio_blk_init(boot)) klog_warn("virtio", "Cannot register block driver");
+    UINT32 disks = 0;
     for (UINT32 i = 0; i < device_count(); i++)
-        if (device_at(i)->virtio_type == 2) candidates++;
-    klog_info("devices", "%u registered, VirtIO block candidates=%u", device_count(), candidates);
+        if (device_at(i)->virtio_type == 2 && device_at(i)->block) disks++;
+    klog_info("devices", "%u registered, VirtIO disks=%u", device_count(), disks);
 }

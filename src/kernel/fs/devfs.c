@@ -8,6 +8,7 @@
 // ==============================================================================
 
 #include <fs/devfs.h>
+#include <fs/block_nodes.h>
 #include <drivers/input.h>
 #include <sched/task.h>
 #include <lib/console.h>
@@ -134,6 +135,7 @@ static int devfs_lookup(VfsNode* dir, const char* name, VfsNode** out) {
     else if (devfs_str_eq(name, "console")) target = &g_dev_console;
     else if (devfs_str_eq(name, "kmsg"))    return snapshot_open(DEVFS_INO_KMSG, out);
     else if (devfs_str_eq(name, "devices")) return snapshot_open(DEVFS_INO_DEVICES, out);
+    else target = block_lookup(name);
     if (!target) return VFS_ERR_NOENT;
     vfs_node_ref(target);
     *out = target;
@@ -150,7 +152,7 @@ static int devfs_readdir(VfsNode* dir, UINT64 index, VfsDirent* out) {
     else if (index == 2ULL) { name = "console"; ino = DEVFS_INO_CONSOLE; }
     else if (index == 3ULL) { name = "kmsg";    ino = DEVFS_INO_KMSG; }
     else if (index == 4ULL) { name = "devices"; ino = DEVFS_INO_DEVICES; }
-    else                    { return 0; }
+    else return block_readdir(index - 5, out);
 
     out->ino  = ino;
     out->type = (ino == DEVFS_INO_KMSG || ino == DEVFS_INO_DEVICES) ? VFS_NODE_FILE : VFS_NODE_DEV;
@@ -193,6 +195,7 @@ VfsNode* devfs_create_root(void) {
         vfs_node_init(&g_dev_null,    DEVFS_INO_NULL,    VFS_NODE_DEV, 0666U, &g_dev_null_ops,    0);
         vfs_node_init(&g_dev_zero,    DEVFS_INO_ZERO,    VFS_NODE_DEV, 0666U, &g_dev_zero_ops,    0);
         vfs_node_init(&g_dev_console, DEVFS_INO_CONSOLE, VFS_NODE_DEV, 0666U, &g_dev_console_ops, 0);
+        block_nodes_init();
         g_devfs_ready = 1;
     }
     return &g_dev_root;

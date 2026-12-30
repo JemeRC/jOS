@@ -33,6 +33,7 @@
 #include <exec/exec.h>
 
 #define SYS_BOUNCE_SIZE SYS_PIPE_BUF
+_Static_assert(SYS_ERR_IO == VFS_ERR_IO, "storage ABI mismatch");
 _Static_assert(SYS_ERR_PIPE == VFS_ERR_PIPE && SYS_ERR_SPIPE == VFS_ERR_SPIPE &&
                SYS_NODE_PIPE == VFS_NODE_PIPE, "pipe ABI mismatch");
 #define SYS_INT64_MAX   0x7FFFFFFFFFFFFFFFULL
@@ -458,6 +459,8 @@ static long sys_fcntl(Task* self, int fd, UINT64 cmd, UINT64 arg) {
         case SYS_F_GETFL:
             return f->flags & (VFS_O_RDWR | VFS_O_APPEND);
         case SYS_F_SETFL:
+            if ((arg & SYS_O_APPEND) && f->node->ops && f->node->ops->positioned)
+                return SYS_ERR_INVAL;
             // Status flags are shared by all aliases. Access mode is fixed.
             if (arg & ~(UINT64)(SYS_O_RDWR | SYS_O_APPEND)) return SYS_ERR_INVAL;
             f->flags = (f->flags & ~VFS_O_APPEND) | ((UINT32)arg & VFS_O_APPEND);

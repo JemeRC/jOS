@@ -5,6 +5,8 @@
 #include <stddef.h>
 
 typedef UINT32 (*PciRead)(UINT16 bdf, UINT8 offset);
+UINT32 pci_config_read(UINT16 bdf, UINT8 offset);
+void pci_command_write(UINT16 bdf, UINT16 command);
 int pci_enumerate(PciRead read_config);
 UINT32 virtio_pci_type(UINT32 vendor, UINT32 id);
 int virtio_mmio_register(UINT64 addr, UINT64 length, UINT32 magic, UINT32 version,

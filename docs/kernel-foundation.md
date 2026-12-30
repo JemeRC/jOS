@@ -20,20 +20,20 @@ On panic, the [reporter](../src/kernel/lib/panic.c) prints the CPU, current task
 
 | Boot path | Discovery scope |
 | --- | --- |
-| x86-64 BIOS and UEFI | PCI segment 0 through configuration ports, bus zero and configured bridges. Records multifunction IDs, class, interrupt line and raw BARs. PCIe functions are visible only through their conventional configuration space. No ECAM, bus reconfiguration or DMA enabling. |
+| x86-64 BIOS and UEFI | PCI segment 0 through configuration ports, bus zero and configured bridges. Records multifunction IDs, class, interrupt line and raw BARs. PCIe functions are visible only through their conventional configuration space. Enumeration leaves bus settings intact. The VirtIO Block driver enables DMA only when binding a supported PCI device. |
 | AArch64 and RV64 direct boot | QEMU virt transport windows from a v17-compatible device tree, limited to identity-translated buses. A missing tree selects the fixed board layout. An invalid supplied tree skips MMIO. Only aligned slots of the expected size are probed. |
 | AArch64 UEFI | Skips the direct-boot MMIO layout. Firmware-based transport enumeration is pending. |
 | ACPI handoff | Checks RSDP and a mapped RSDT or XSDT within an ACPI memory descriptor. Logs the root entry count. No AML interpreter or child-table enumeration. |
 
-The [block API](../src/kernel/drivers/block/block.h) uses synchronous whole-block requests. Callers provide a starting block, count, buffer and its length in bytes. Zero-length, undersized and out-of-range requests fail before the backend callback. A missing write callback means read-only. The sole backend, `ram0`, is kernel-only and has 32 sectors of 512 bytes. The smoke test writes the last sector, checks its contents, rejects a request past the end and clears the storage.
+The [block API](../src/kernel/drivers/block/block.h) uses synchronous whole-block requests. Callers provide a starting block, count, buffer and its length in bytes. Zero-length, undersized and out-of-range requests fail before the backend callback. A missing write callback means read-only. The RAM backend `/dev/ram0` has 32 sectors of 512 bytes. The smoke test writes the last sector, checks its contents, rejects a request past the end and clears the storage.
 
-VirtIO devices have identification metadata only. The next step is feature negotiation, queue setup, completion handling and read-only I/O against a disposable test image. A physical disk must never be used for the boot self-test.
+Alpha VI.1 builds a [VirtIO Block driver](storage.md) on this interface. The boot self-test writes only to the RAM device.
 
 ## Integration checks and review findings
 
 - `make check-foundation` exercises the real formatter, log, registry, RAM device, ACPI and FDT readers, PCI traversal and both MMIO layouts with modeled hardware. It checks refusal of incomplete firmware data and handling of failed driver probes.
-- `make check-shell` runs the x86-64 BIOS suite. `make check-architectures` also covers AArch64 and RV64 direct boot. Each guest gets a separate temporary 1 MiB read-only VirtIO disk. The tests require the RAM driver and an unbound VirtIO block candidate. Normal runs without an attached disk may show zero candidates.
-- `JOS_TEST_PANIC=1 make check-architectures` deliberately halts each disposable guest after the shell tests. The serial harness checks the task, source, trace and recent records before terminating QEMU. UEFI boot is a separate manual check.
+- `make check-shell` runs the x86-64 BIOS suite. `make check-architectures` also covers AArch64 and RV64 direct boot. The Alpha VI.1 suite tests each architecture with a 2 MiB disposable image, then starts another guest with that image read-only. Normal runs without an attached disk may show only the RAM device.
+- `JOS_TEST_PANIC=1 make check-architectures` deliberately halts each disposable guest after the shell tests. The serial harness checks the task, source, trace and recent records on the first boot before terminating QEMU. UEFI boot is a separate manual check.
 - The scheduler now rejects a stack size that would wrap during 16-byte alignment. The join test exercises this boundary. Incomplete format modifiers stop cleanly. The VFS rejects write opens on files lacking a write operation before truncation. Boot checks cover snapshot offsets and heap recovery.
 - Remaining work includes SMP synchronization for logs and the device registry, a user access policy for diagnostic data, and migration of legacy drivers. This preview keeps the existing single-CPU and shared-user model.
 

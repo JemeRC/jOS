@@ -121,6 +121,8 @@ help:
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
+	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
+	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
 	@echo "  make check-abi    - Test both Linux syscall tables on the host"
@@ -144,6 +146,15 @@ help:
 HOST_CC ?= cc
 .PHONY: check-shell check-architectures check-abi check-exec
 EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
+.PHONY: check-storage
+check-storage:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/storage.c \
+		src/kernel/drivers/virtio/queue.c src/kernel/drivers/block/block.c \
+		src/kernel/drivers/block/partition.c src/kernel/fs/block_nodes.c src/kernel/arch/x86_64/virtio_pci.c \
+		-o $(BUILD_DIR)/tests/storage
+	python3 -B tests/storage_image.py --check $(BUILD_DIR)/tests/storage
+
 .PHONY: check-foundation
 check-foundation:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -169,13 +180,13 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
-	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
-	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
-	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
+	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 
-check-shell: check-foundation check-exec bios-64
+check-shell: check-storage check-foundation check-exec bios-64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
@@ -188,6 +199,10 @@ run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
 
 # --- Kernel Source Lists ---
 KERNEL_COMMON_SRCS = \
+	$(SOURCE_DIR)/kernel/drivers/virtio/queue.c \
+	$(SOURCE_DIR)/kernel/drivers/virtio/blk.c \
+	$(SOURCE_DIR)/kernel/drivers/block/partition.c \
+	$(SOURCE_DIR)/kernel/fs/block_nodes.c \
 	$(SOURCE_DIR)/kernel/lib/klog.c \
 	$(SOURCE_DIR)/kernel/drivers/core/device.c \
 	$(SOURCE_DIR)/kernel/drivers/core/init.c \
@@ -224,6 +239,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/exec/embedded_user.S
 
 KERNEL_ARCH_SRCS_X86_64 = \
+	$(SOURCE_DIR)/kernel/arch/x86_64/virtio_pci.c \
 	$(SOURCE_DIR)/kernel/arch/x86_64/pci.c \
 	$(SOURCE_DIR)/kernel/drivers/bus/pci.c \
 	$(SOURCE_DIR)/kernel/arch/x86_64/gdt.c \
@@ -494,6 +510,13 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@dd if=$(BUILD_DIR)/stage1.bin of=$@ bs=1 seek=90 skip=90 count=422 conv=notrunc status=none
 	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
+
+.PHONY: run-storage
+run-storage: bios-64
+	python3 -B tests/storage_image.py --reuse jos-scratch.img
+	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \
+		-drive if=none,id=storage,file=jos-scratch.img,format=raw \
+		-device virtio-blk-pci,drive=storage,disable-legacy=on $(QEMU_SERIAL)
 
 run-bios-64: bios-64
 	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 $(QEMU_SERIAL)

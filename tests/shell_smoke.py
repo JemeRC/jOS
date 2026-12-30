@@ -8,8 +8,10 @@ import sys
 import time
 import tempfile
 
+import storage_image
 
-def check_console(vm, arch="x86_64"):
+
+def check_console(vm, arch="x86_64", verify_saved=False):
     with selectors.DefaultSelector() as selector:
         selector.register(vm.stdout, selectors.EVENT_READ)
 
@@ -41,10 +43,21 @@ def check_console(vm, arch="x86_64"):
         expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
                b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
                b"jOS user shell (/bin/sh)")
-        command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=unbound",
+        command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk",
                 b"pci " if arch == "x86_64" else b"mmio ")
         command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",
-                b"VirtIO block candidates=1", b"[vfs] [OK] VFS smoke test passed")
+                b"VirtIO disks=1", b"[vfs] [OK] VFS smoke test passed",
+                b"vda: GPT, partitions=1", b"Seekable devfs smoke test passed")
+        command(b"ls /dev", b"ram0", b"vda1")
+        command(b"echo denied >/dev/vda", b"access denied")
+        if verify_saved:
+            command(b"cat /dev/vda1", storage_image.REPLACEMENT, b"jOS sector two")
+            command(b"echo denied >/dev/vda1", b"access denied")
+            return
+        command(b"cat /dev/vda1", storage_image.MARKER, b"jOS sector two")
+        command(b"echo jOS saved data >/dev/vda1")
+        command(b"echo $?", b"\n0\n")
+        command(b"cat /dev/vda1", storage_image.REPLACEMENT, b"jOS sector two")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
         command(b"file /dev/console", b"invalid argument")
@@ -129,7 +142,7 @@ def check_console(vm, arch="x86_64"):
         command(b"cd busy", b"not found")
         command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=b"jShell> ")
         command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
-        command(b"devices", b"ram0 driver=ramdisk", b"virtio-blk driver=unbound", prompt=b"jShell> ")
+        command(b"devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk", prompt=b"jShell> ")
         command(b"dmesg", b"[DEBUG] [driver] Bound ramdisk", prompt=b"jShell> ")
         filtered = command(b"dmesg info", b"[block] RAM block smoke test passed", prompt=b"jShell> ")
         if b"[DEBUG]" in filtered:
@@ -143,17 +156,22 @@ def check_console(vm, arch="x86_64"):
 
 
 def main(image, arch="x86_64"):
-    # A disposable read-only disk, independent of the boot image.
+    # A disposable GPT disk, independent of the boot image. Check every
+    # byte after shutdown, then boot a second guest with the same disk read-only.
     with tempfile.NamedTemporaryFile() as disk:
-        disk.truncate(1024 * 1024)
-        run_guest(image, arch, disk.name)
+        disk.write(storage_image.image())
+        disk.flush()
+        for verify_saved in (False, True):
+            run_guest(image, arch, disk.name, verify_saved)
+            disk.seek(0)
+            storage_image.verify(disk.read(), saved=True)
 
 
-def run_guest(image, arch, disk):
+def run_guest(image, arch, disk, verify_saved):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
-        "-serial", "stdio", "-no-reboot", "-net", "none", "-snapshot",
-        "-drive", f"file={image},format=raw,if=ide,index=0",
+        "-serial", "stdio", "-no-reboot", "-net", "none",
+        "-drive", f"file={image},format=raw,if=ide,index=0,snapshot=on",
     ]
     if arch in ("aarch64", "riscv64"):
         arm = arch == "aarch64"
@@ -172,17 +190,23 @@ def run_guest(image, arch, disk):
     elif arch != "x86_64":
         raise ValueError(f"Unknown architecture {arch}")
     transport = "virtio-blk-pci" if arch == "x86_64" else "virtio-blk-device"
-    args += ["-drive", f"if=none,id=probe,file={disk},format=raw,readonly=on",
+    if arch == "x86_64":
+        transport += ",disable-legacy=on"
+    else:
+        args += ["-global", "virtio-mmio.force-legacy=false"]
+    ro = "on" if verify_saved else "off"
+    args += ["-drive", f"if=none,id=probe,file={disk},format=raw,readonly={ro}",
              "-device", f"{transport},drive=probe"]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
         try:
-            check_console(vm, arch)
+            check_console(vm, arch, verify_saved)
         finally:
             vm.terminate()
             try:
                 vm.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 vm.kill()
+                vm.wait()
     print("\nShell smoke test passed")
 
 

@@ -9,7 +9,7 @@ A program should see the same documented behavior on x86-64, AArch64 and RV64. E
 - Preserve the [native ABI](../src/include/syscall_abi.h) for existing binaries. Follow POSIX semantics when extending jLibC and document deviations. Linux programs use a separate number table and raw negative Linux errors.
 - Add a host test for an operation and a serial test for behavior visible to a program. Exercise all three architectures before declaring a feature portable. Record hardware-specific gaps explicitly.
 
-See [Kernel foundation](kernel-foundation.md) for diagnostic snapshots, driver lifetimes, boot discovery and the block interface.
+See [Kernel foundation](kernel-foundation.md) for diagnostic snapshots, driver lifetimes and boot discovery. See [Storage](storage.md) for the block driver, partition checks and test image.
 
 ## Executable formats
 

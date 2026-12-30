@@ -30,6 +30,7 @@
 #include <fs/vfs.h>
 #include <fs/tmpfs.h>
 #include <fs/devfs.h>
+#include <fs/block_nodes.h>
 
 #include <mm/pmm.h>
 #include <mm/vmm.h>
@@ -939,7 +940,19 @@ static void vfs_smoke_test(void) {
     if (kheap_get_used_bytes() != before_snapshot)
         PANIC("VFS test failed: diagnostic snapshot leak");
 
-    // 7. Directory enumeration includes the two snapshots.
+    // 7. Exercise byte offsets and a partial-sector write only in RAM.
+    if (vfs_open("/dev/ram0", VFS_O_RDWR, &f) ||
+        vfs_seek(f, 510, VFS_SEEK_SET, 0) || vfs_write(f, "test", 4) != 4 ||
+        vfs_seek(f, -5, VFS_SEEK_CUR, 0) || vfs_read(f, header, 6) != 6 ||
+        memcmp(header, "\0test\0", 6) || vfs_seek(f, 510, VFS_SEEK_SET, 0) ||
+        vfs_write(f, "\0\0\0\0", 4) != 4 || vfs_seek(f, 0, VFS_SEEK_END, 0) ||
+        vfs_read(f, header, 1) != 0 || vfs_write(f, "x", 1) != VFS_ERR_FBIG ||
+        vfs_seek(f, 1, VFS_SEEK_END, 0) != VFS_ERR_INVAL)
+        PANIC("VFS test failed: RAM disk offsets");
+    vfs_close(f);
+    klog_info("block", "Seekable devfs smoke test passed");
+
+    // 8. Directory enumeration includes snapshots, disks and partitions.
     if (vfs_open("/dev", VFS_O_RDONLY, &f) != VFS_OK) {
         PANIC("VFS test failed: open /dev dir failed");
     }
@@ -949,8 +962,8 @@ static void vfs_smoke_test(void) {
         dev_entries++;
     }
     vfs_close(f);
-    if (dev_entries != 5U) {
-        PANIC("VFS test failed: expected 5 /dev entries, got %u", dev_entries);
+    if (dev_entries != 5U + block_node_count()) {
+        PANIC("VFS test failed: unexpected /dev entry count %u", dev_entries);
     }
 
     if (!kheap_validate()) {
@@ -1680,7 +1693,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.0 preview", ARCH_NAME);
+    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.1 preview", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

@@ -405,7 +405,13 @@ static int vfs_open_node(const char* norm, UINT32 flags, VfsNode** out) {
             mutex_unlock(&g_vfs_lock);
             return VFS_ERR_ISDIR;
         }
-        if (node->type == VFS_NODE_FILE && (flags & VFS_O_WRONLY) &&
+        if (node->ops && node->ops->positioned && (flags & VFS_O_APPEND)) {
+            vfs_node_unref(node);
+            mutex_unlock(&g_vfs_lock);
+            return VFS_ERR_INVAL;
+        }
+        if ((node->type == VFS_NODE_FILE || (node->ops && node->ops->positioned)) &&
+            (flags & VFS_O_WRONLY) &&
             (!node->ops || !node->ops->write)) {
             vfs_node_unref(node);
             mutex_unlock(&g_vfs_lock);
@@ -527,7 +533,8 @@ long vfs_read(VfsFile* file, void* buf, UINT64 len) {
     if (!file->node->ops || !file->node->ops->read) return VFS_ERR_NOSYS;
 
     // Never hold file->lock across device reads (e.g. blocking /dev/console).
-    if (file->node->type == VFS_NODE_DEV || file->node->type == VFS_NODE_PIPE) {
+    if ((file->node->type == VFS_NODE_DEV && !file->node->ops->positioned) ||
+        file->node->type == VFS_NODE_PIPE) {
         return file->node->ops->read(file->node, 0ULL, buf, len);
     }
 
@@ -548,7 +555,8 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
     if (!buf) return VFS_ERR_INVAL;
     if (!file->node->ops || !file->node->ops->write) return VFS_ERR_NOSYS;
 
-    if (file->node->type == VFS_NODE_DEV || file->node->type == VFS_NODE_PIPE) {
+    if ((file->node->type == VFS_NODE_DEV && !file->node->ops->positioned) ||
+        file->node->type == VFS_NODE_PIPE) {
         return file->node->ops->write(file->node, 0ULL, buf, len);
     }
 
@@ -570,7 +578,8 @@ long vfs_write(VfsFile* file, const void* buf, UINT64 len) {
 int vfs_seek(VfsFile* file, long offset, int whence, UINT64* out_pos) {
     if (!file || !file->node) return VFS_ERR_INVAL;
     if (file->node->type == VFS_NODE_PIPE) return VFS_ERR_SPIPE;
-    if (file->node->type != VFS_NODE_FILE) return VFS_ERR_INVAL;
+    int block = file->node->ops && file->node->ops->positioned;
+    if (file->node->type != VFS_NODE_FILE && !block) return VFS_ERR_INVAL;
     if (offset == (-VFS_INT64_MAX - 1LL)) return VFS_ERR_INVAL;
 
     mutex_lock(&file->lock);
@@ -604,6 +613,10 @@ int vfs_seek(VfsFile* file, long offset, int whence, UINT64* out_pos) {
     }
 
     long target  = base + offset;
+    if (block && (UINT64)target > file->node->size) {
+        mutex_unlock(&file->lock);
+        return VFS_ERR_INVAL;
+    }
     file->offset = (UINT64)target;
     mutex_unlock(&file->lock);
 

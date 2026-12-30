@@ -37,6 +37,7 @@
 #define VFS_ERR_MFILE      -14
 #define VFS_ERR_PIPE       -16
 #define VFS_ERR_SPIPE      -17
+#define VFS_ERR_IO         -23
 
 // Explicit bitmask flags (VFS_O_RDWR == VFS_O_RDONLY | VFS_O_WRONLY).
 #define VFS_O_RDONLY       (1U << 0)
@@ -80,6 +81,8 @@ typedef struct VfsNode VfsNode;
 typedef struct VfsOps  VfsOps;
 
 struct VfsOps {
+    // A block device has a shared open-file offset and a fixed extent.
+    int positioned;
     long (*read)(VfsNode* node, UINT64 offset, void* buf, UINT64 len);
     long (*append)(VfsNode* node, const void* buf, UINT64 len, UINT64* end);
     long (*write)(VfsNode* node, UINT64 offset, const void* buf, UINT64 len);
