@@ -31,6 +31,7 @@ static long linux_error(long rc) {
         case SYS_ERR_NAMETOOLONG: return -36;
         case SYS_ERR_NOSYS:       return -38;
         case SYS_ERR_FBIG:        return -27;
+        case SYS_ERR_NOSPC:       return -28;
         case SYS_ERR_BADF:        return -9;
         case SYS_ERR_MFILE:       return -24;
         case SYS_ERR_FAULT:       return -14;

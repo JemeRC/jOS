@@ -11,6 +11,7 @@
 #define FS_VFS_H
 
 #include <bootinfo.h>
+#include <syscall_abi.h>
 #include <sync/sync.h>
 
 // ==============================================================================
@@ -38,6 +39,7 @@
 #define VFS_ERR_PIPE       -16
 #define VFS_ERR_SPIPE      -17
 #define VFS_ERR_IO         -23
+#define VFS_ERR_NOSPC      -24
 
 // Explicit bitmask flags (VFS_O_RDWR == VFS_O_RDONLY | VFS_O_WRONLY).
 #define VFS_O_RDONLY       (1U << 0)
@@ -142,6 +144,10 @@ int  vfs_normalize_path_from(const char* cwd, const char* path,
 // ownership of one reference to 'root' (caller must NOT unref it).
 int  vfs_mount(const char* path, VfsNode* root);
 void vfs_dump_mounts(void);
+int  vfs_mount_fat(const char* device, const char* path, int read_only);
+int  vfs_umount(const char* path);
+int  vfs_sync(void);
+int  vfs_fsinfo(UINT64 index, SysFsInfo* out);
 
 int  vfs_pipe(VfsFile** reader, VfsFile** writer);
 int  vfs_open(const char* path, UINT32 flags, VfsFile** out_file);

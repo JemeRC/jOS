@@ -46,6 +46,8 @@ int sh_error(const char* cmd, const char* path, long err) {
         case SYS_ERR_BUSY: diagnostic("resource busy"); break;
         case SYS_ERR_NOTEMPTY: diagnostic("directory not empty"); break;
         case SYS_ERR_NAMETOOLONG: diagnostic("name too long"); break;
+        case SYS_ERR_NOSPC: diagnostic("no space left on device"); break;
+        case SYS_ERR_FBIG: diagnostic("file too large"); break;
         case SYS_ERR_NOMEM: diagnostic("out of memory"); break;
         case SYS_ERR_INVAL: diagnostic("invalid argument or executable"); break;
         case SYS_ERR_MFILE: diagnostic("too many open files"); break;

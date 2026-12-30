@@ -9,6 +9,7 @@ typedef struct {
     UINT64 first, count;
     UINT32 number;
     int scratch;
+    int fat_test;  // Private writable FAT32 fixture, never a raw device grant
 } Partition;
 typedef struct {
     PartitionScheme scheme;

@@ -33,7 +33,7 @@
 #include <exec/exec.h>
 
 #define SYS_BOUNCE_SIZE SYS_PIPE_BUF
-_Static_assert(SYS_ERR_IO == VFS_ERR_IO, "storage ABI mismatch");
+_Static_assert(SYS_ERR_IO == VFS_ERR_IO && SYS_ERR_NOSPC == VFS_ERR_NOSPC, "storage ABI mismatch");
 _Static_assert(SYS_ERR_PIPE == VFS_ERR_PIPE && SYS_ERR_SPIPE == VFS_ERR_SPIPE &&
                SYS_NODE_PIPE == VFS_NODE_PIPE, "pipe ABI mismatch");
 #define SYS_INT64_MAX   0x7FFFFFFFFFFFFFFFULL
@@ -769,6 +769,27 @@ static long syscall_dispatch_internal(UINT64 num,
         case SYS_GETCWD:
             return sys_getcwd(self, a0, a1, from_user);
 
+        case SYS_MOUNT: {
+            if (a2 > 1) return SYS_ERR_INVAL;
+            char device[SYS_PATH_MAX], path[SYS_PATH_MAX];
+            int rc = resolve_path(a0,device,from_user);
+            if (!rc) rc = resolve_path(a1,path,from_user);
+            return rc ? rc : vfs_mount_fat(device,path,(int)a2);
+        }
+        case SYS_UMOUNT: {
+            char path[SYS_PATH_MAX];
+            int rc = resolve_path(a0,path,from_user);
+            return rc ? rc : vfs_umount(path);
+        }
+        case SYS_SYNC:
+            return vfs_sync();
+        case SYS_FSINFO: {
+            SysFsInfo info;
+            int rc = vfs_fsinfo(a0,&info);
+            if (rc <= 0) return rc;
+            rc = copy_to_user(a1,&info,sizeof(info),from_user);
+            return rc ? rc : 1;
+        }
         case SYS_RENAME:
             return sys_rename(a0, a1, from_user);
 

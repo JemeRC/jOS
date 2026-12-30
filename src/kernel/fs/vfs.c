@@ -11,6 +11,9 @@
 // ==============================================================================
 
 #include <fs/vfs.h>
+#include <fs/fat32.h>
+#include <fs/block_nodes.h>
+#include <lib/string.h>
 #include <sched/task.h>
 #include <arch/cpu.h>
 #include <mm/kheap.h>
@@ -24,6 +27,7 @@ typedef struct {
     char     path[VFS_PATH_MAX];
     UINT64   path_len;
     VfsNode* root;
+    char device[16];          // Empty for the built-in tmpfs and devfs mounts
 } VfsMount;
 
 static Mutex    g_vfs_lock;
@@ -73,6 +77,7 @@ void vfs_init(void) {
         g_mounts[i].path[0]  = '\0';
         g_mounts[i].path_len = 0ULL;
         g_mounts[i].root     = 0;
+        g_mounts[i].device[0] = 0;
     }
     g_vfs_ready = 1;
     kprintf("[OK] VFS initialized (max_mounts=%u, path_max=%u, name_max=%u)\n",
@@ -358,6 +363,104 @@ int vfs_mount(const char* path, VfsNode* root) {
 
     mutex_unlock(&g_vfs_lock);
     return VFS_ERR_NOMEM;
+}
+
+// Mount only a partition, once, on an empty directory in the root tmpfs.
+// No mount may shadow another mount, a live CWD or an existing file.
+int vfs_mount_fat(const char* device, const char* path, int read_only) {
+    if (!device || strncmp(device,"/dev/",5) || !path ||
+        (read_only != 0 && read_only != 1)) return VFS_ERR_INVAL;
+    VfsNode* part = block_volume(device+5);
+    if (!part) return VFS_ERR_NOENT;
+    char norm[VFS_PATH_MAX];
+    int rc = vfs_normalize_path_from(0,path,norm,sizeof(norm));
+    if (rc) return rc;
+    mutex_lock(&g_vfs_lock);
+    VfsMount* free_slot = 0;
+    const char* tail;
+    const VfsMount* parent = find_mount_locked(norm,&tail);
+    if (!parent || parent->path_len != 1 || !*tail || task_cwd_under(norm,0))
+        rc = VFS_ERR_BUSY;
+    for (UINT32 i = 0; i < VFS_MAX_MOUNTS; i++) {
+        VfsMount* m = &g_mounts[i];
+        if (!m->used) free_slot = m;
+        else if (vfs_str_eq(m->device,device+5)) rc = VFS_ERR_BUSY;
+    }
+    if (!rc && !free_slot) rc = VFS_ERR_NOMEM;
+    VfsNode* dir = 0;
+    if (!rc) rc = vfs_resolve_node_locked(norm,&dir);
+    if (!rc) {
+        if (dir->type != VFS_NODE_DIR || !dir->ops->readdir) rc = VFS_ERR_NOTDIR;
+        else {
+            VfsDirent first;
+            rc = dir->ops->readdir(dir,0,&first);
+            if (rc > 0) rc = VFS_ERR_NOTEMPTY;
+        }
+        vfs_node_unref(dir);
+    }
+    VfsNode* root = 0;
+    if (!rc) rc = fat32_mount(part,read_only,&root);
+    if (!rc) {
+        vfs_str_copy(free_slot->path,sizeof(free_slot->path),norm);
+        vfs_str_copy(free_slot->device,sizeof(free_slot->device),device+5);
+        free_slot->path_len = vfs_str_len(norm);
+        free_slot->root = root;
+        free_slot->used = 1;
+    }
+    mutex_unlock(&g_vfs_lock);
+    return rc;
+}
+
+int vfs_umount(const char* path) {
+    char norm[VFS_PATH_MAX];
+    int rc = vfs_normalize_path_from(0,path,norm,sizeof(norm));
+    if (rc) return rc;
+    mutex_lock(&g_vfs_lock);
+    rc = VFS_ERR_INVAL;
+    for (UINT32 i = 0; i < VFS_MAX_MOUNTS; ++i) {
+        VfsMount* m = &g_mounts[i];
+        if (!m->used || !vfs_str_eq(m->path,norm)) continue;
+        if (!m->device[0]) rc = VFS_ERR_ACCESS;
+        else if (task_cwd_under(norm,0) || fat32_busy(m->root)) rc = VFS_ERR_BUSY;
+        else {
+            // A failed device is detached too. Report the failed sync.
+            rc = fat32_sync(m->root);
+            vfs_node_unref(m->root);
+            *m = (VfsMount){0};
+        }
+        break;
+    }
+    mutex_unlock(&g_vfs_lock);
+    return rc;
+}
+
+int vfs_sync(void) {
+    int rc = 0;
+    mutex_lock(&g_vfs_lock);
+    for (UINT32 i = 0; i < VFS_MAX_MOUNTS; ++i) {
+        VfsMount* m = &g_mounts[i];
+        if (m->used && m->device[0] && fat32_sync(m->root)) rc = VFS_ERR_IO;
+    }
+    mutex_unlock(&g_vfs_lock);
+    return rc;
+}
+
+int vfs_fsinfo(UINT64 index, SysFsInfo* out) {
+    mutex_lock(&g_vfs_lock);
+    int found = 0;
+    for (UINT32 i = 0; i < VFS_MAX_MOUNTS; ++i) {
+        VfsMount* m = &g_mounts[i];
+        if (!m->used || !m->device[0]) continue;
+        if (index) { --index; continue; }
+        memset(out,0,sizeof(*out));
+        vfs_str_copy(out->device,sizeof(out->device),m->device);
+        vfs_str_copy(out->path,sizeof(out->path),m->path);
+        fat32_info(m->root,out);
+        found = 1;
+        break;
+    }
+    mutex_unlock(&g_vfs_lock);
+    return found;
 }
 
 void vfs_dump_mounts(void) {
@@ -807,7 +910,10 @@ int vfs_unlink(const char* path) {
 
     mutex_lock(&g_vfs_lock);
 
-    if (task_cwd_in_use(norm)) {
+    const char* rel;
+    const VfsMount* m = find_mount_locked(norm,&rel);
+    int busy = m && m->device[0] ? task_cwd_under(norm,m->path_len) : task_cwd_in_use(norm);
+    if (busy) {
         mutex_unlock(&g_vfs_lock);
         return VFS_ERR_BUSY;
     }

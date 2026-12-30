@@ -8,21 +8,25 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef MODEL_SECTORS
+#define MODEL_SECTORS 4096
+#endif
+
 typedef struct {
     UINT32 regs[128], features, negotiated[2];
     UINT16 consumed;
-    UINT32 reads, writes, flushes;
+    UINT32 reads, writes, flushes, fail_write;
     int legacy, fail, hang, short_reply, wrong_head, no_version;
     UINT64 phys;
     UINT8* dma;
-    UINT8 image[4096 * 512];
+    UINT8 image[MODEL_SECTORS * 512];
 } StorageModel;
 
 static void load_model(StorageModel* m, const char* path) {
     memset(m, 0, sizeof(*m));
     m->features = 1U << 9;
     m->regs[VR_MAX/4] = 128;
-    m->regs[VR_CAPACITY/4] = 4096;
+    m->regs[VR_CAPACITY/4] = MODEL_SECTORS;
     FILE* f = fopen(path, "rb");
     assert(f && fread(m->image, 1, sizeof(m->image), f) == sizeof(m->image));
     assert(fgetc(f) == EOF);
@@ -64,7 +68,7 @@ static void model_notify(StorageModel* m) {
     UINT64 lba;
     memcpy(&type, m->dma+8192, 4);
     memcpy(&lba, m->dma+8200, 8);
-    assert(lba < 4096);
+    assert(lba < MODEL_SECTORS);
     assert(desc[0].next == (type == 4 ? 2 : 1));
     assert(desc[2].flags == 2 && desc[2].length == 1 && desc[2].addr == m->phys+8720);
     if (type != 4) {
@@ -72,7 +76,8 @@ static void model_notify(StorageModel* m) {
         assert(desc[1].flags == (type ? 1 : 3) && desc[1].next == 2);
     }
     UINT8* data = m->dma + 8208;
-    if (!m->fail) {
+    int failed = m->fail || (type == 1 && m->fail_write == m->writes+1);
+    if (!failed) {
         if (type == 0) { memcpy(data, m->image + lba*512, 512); m->reads++; }
         else if (type == 1) {
             assert(!(m->features & 32));
@@ -80,7 +85,7 @@ static void model_notify(StorageModel* m) {
             m->writes++;
         } else { assert(type == 4); m->flushes++; }
     }
-    m->dma[8720] = m->fail ? 1 : 0;
+    m->dma[8720] = failed ? 1 : 0;
     UINT32 reply[] = { m->wrong_head ? 7U : 0U, type || m->short_reply ? 1U : 513U };
     memcpy(m->dma+4100+8*slot, reply, 8);
     used[1] = ++m->consumed;

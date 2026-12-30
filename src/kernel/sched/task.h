@@ -126,6 +126,7 @@ int    task_join(int tid);
 int    task_join_code(int tid, int* out_code);
 void   task_reap_dead(void);
 int    task_cwd_in_use(const char* path);
+int    task_cwd_under(const char* path, UINT64 mount_len);
 int    task_wait_any(int nohang);   // -1 no child, 0 running, >0 ready to join
 int    task_child_status(int tid);  // -1 invalid, 0 running, 1 exited
 int    task_interrupt_child(int tid);

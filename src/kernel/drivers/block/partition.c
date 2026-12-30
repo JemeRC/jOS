@@ -28,7 +28,7 @@ static int add(PartitionTable* t, UINT32 number, UINT64 first, UINT64 count, int
         const Partition* p = &t->entries[i];
         if (first < p->first+p->count && p->first < first+count) return BLOCK_INVALID;
     }
-    t->entries[t->used++] = (Partition){ first, count, number, scratch };
+    t->entries[t->used++] = (Partition){ first, count, number, scratch, 0 };
     return BLOCK_OK;
 }
 
@@ -47,6 +47,10 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
     // Reserved for the disposable test image in tests/storage_image.py.
     static const UINT8 scratch_type[16] = {
         0x4a,0x4f,0x53,0x54,0x45,0x53,0x54,0x41,0x80,0x53,0x43,0x52,0x41,0x54,0x43,0x48
+    };
+    // Separate type for the 37 MiB FAT32 test disk in tests/fat32_image.py.
+    static const UINT8 fat_type[16] = {
+        0x4a,0x4f,0x53,0x46,0x41,0x54,0x33,0x42,0x80,0x56,0x4f,0x4c,0x55,0x4d,0x45,0x31
     };
     UINT64 end = disk->count - 1;
     UINT64 lba = backup ? end : 1;
@@ -91,6 +95,9 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
                           disk->count == 4096 && !i && !off && first == 2048 && last == 2049;
             int rc = add(table, (i*512+off)/h->stride + 1, first, last-first+1, scratch);
             if (rc) return rc;
+            table->entries[table->used-1].fat_test =
+                !memcmp(entry, fat_type, 16) && !le64(entry+48) && disk->count == 75776 &&
+                !i && !off && first == 2048 && last == 73727;
             memcpy(guids[table->used-1], entry+16, 16);
         }
     }
@@ -135,7 +142,10 @@ static int scan(const BlockDevice* disk, PartitionTable* table) {
     if (left) *table = other;
     if (left || right) table->scheme = PART_GPT_RECOVERED;
     if (left || right || table->used != 1)
-        for (UINT32 i = 0; i < table->used; i++) table->entries[i].scratch = 0;
+        for (UINT32 i = 0; i < table->used; i++) {
+            table->entries[i].scratch = 0;
+            table->entries[i].fat_test = 0;
+        }
     return BLOCK_OK;
 }
 

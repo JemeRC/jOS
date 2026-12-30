@@ -21,6 +21,7 @@
 #include <lib/kprintf.h>
 #include <lib/klog.h>
 #include <drivers/core/device.h>
+#include <fs/vfs.h>
 #include <lib/string.h>
 #include <lib/panic.h>
 
@@ -75,6 +76,10 @@ static void cmd_help(void) {
     kprintf("jOS jShell commands:\n");
     kprintf("  help          Show this command list\n");
     kprintf("  cpuinfo       Show CPU capabilities and active FP context\n");
+    kprintf("  df            List FAT32 mounts and free space\n");
+    kprintf("  mount [-r] /dev/partition /directory\n");
+    kprintf("  sync          Flush mounted filesystems\n");
+    kprintf("  umount /dir   Detach a FAT32 volume\n");
     kprintf("  devices       Show registered devices and bound drivers\n");
     kprintf("  dmesg [level] Show logs from debug, info, warn, error or fatal\n");
     kprintf("  uname         Show kernel architecture\n");
@@ -91,6 +96,39 @@ static void cmd_help(void) {
     kprintf("  panic [msg]   Trigger a deliberate kernel panic\n");
 }
 
+// The recovery shell needs to flush and detach volumes even when the user
+// shell has exited. Use absolute paths independently of the failed task.
+static void recovery_storage(UINT32 argc, char* argv[]) {
+    const char* cmd = argv[0];
+    int rc;
+    if (!strcmp(cmd,"df") || (!strcmp(cmd,"mount") && argc == 1)) {
+        SysFsInfo info;
+        UINT32 i = 0;
+        while (vfs_fsinfo(i,&info) == 1) {
+            kprintf("/dev/%s FAT32 %s %llu KiB free of %llu KiB on %s\n",
+                    info.device, info.read_only ? "ro" : "rw",
+                    (unsigned long long)(info.free_bytes/1024),
+                    (unsigned long long)(info.bytes/1024), info.path);
+            ++i;
+        }
+        if (!i) kprintf("No FAT32 volumes mounted\n");
+        return;
+    }
+    if (!strcmp(cmd,"sync") && argc == 1) rc = vfs_sync();
+    else if (!strcmp(cmd,"umount") && argc == 2 && argv[1][0] == '/')
+        rc = vfs_umount(argv[1]);
+    else if (!strcmp(cmd,"mount") &&
+             (argc == 3 || (argc == 4 && !strcmp(argv[1],"-r"))) &&
+             argv[argc-1][0] == '/')
+        rc = vfs_mount_fat(argv[argc-2],argv[argc-1],argc == 4);
+    else {
+        kprintf("Usage: mount [-r] /dev/partition /dir | umount /dir | df | sync\n");
+        return;
+    }
+    if (rc) kprintf("%s failed (VFS %d)\n",cmd,rc);
+    else kprintf("[OK] %s\n",cmd);
+}
+
 static void jShell_dispatch(UINT32 argc, char* argv[]) {
     const char* cmd = argv[0];
 
@@ -100,6 +138,9 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
         char buf[256];
         cpu_snapshot(buf, sizeof(buf));
         kprintf("%s", buf);
+    } else if (!strcmp(cmd,"sync") || !strcmp(cmd,"df") ||
+               !strcmp(cmd,"mount") || !strcmp(cmd,"umount")) {
+        recovery_storage(argc,argv);
     } else if (strcmp(cmd, "devices") == 0) {
         devices_dump();
     } else if (strcmp(cmd, "dmesg") == 0) {

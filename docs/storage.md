@@ -1,4 +1,4 @@
-# Alpha VI.1 storage
+# Block storage and partition views
 
 ## What persists
 
@@ -10,7 +10,7 @@
 | `/dev/vda` through `/dev/vdd` | Whole disks, read-only through devfs |
 | `/dev/vda1`, `/dev/vda2` and similar | Bounded partition views. Partition numbers follow table slots and can have gaps. |
 | `/dev/devices` and `/dev/kmsg` | Driver bindings, capacity and partition diagnostics |
-| `/` | Volatile tmpfs. There is no on-disk filesystem or mount command yet. |
+| `/` | Volatile tmpfs. Use [the FAT32 demo](fat32.md) for persistent files under a mount point. |
 
 `cat /dev/kmsg` reports `scratch-rw` only for a writable test partition. The exception requires two consistent GPT copies, a single entry in slot 1 with the fixture's dedicated type GUID and zero attributes, a 4096-sector disk, an extent of sectors 2048–2049 and a writable backend supporting flush. Other partitions stay read-only. This demo has no user authentication. Use only disposable QEMU images on this preview. A kernel that can read raw disks can expose their contents to any process.
 
@@ -28,7 +28,7 @@
 
 - `make check-storage` uses Python 3, a C11 host compiler and a disposable fixture. Checks include 16-bit ring wrap, timeouts, missing features, bad completions, MBR overlaps, damaged GPT copies, partition boundaries and partial-sector updates.
 - `make check-shell` runs the x86-64 BIOS serial suite. `make check-architectures` adds direct-boot AArch64 and RV64. The [serial harness](../tests/shell_smoke.py) boots each guest with a fresh image, writes a 15-byte message, checks all image bytes on the host, then reboots with the same image read-only. It verifies the saved message, the second sector and write refusal before comparing the image again.
-- The next milestone is a filesystem on top of the block API so that filenames, lengths and directory entries can survive a reboot.
+- `make check-fat32` uses a separate GPT partition and checks that names, sizes, data and free space survive a restart. This partition is always read-only through raw devfs.
 
 ## Specifications
 

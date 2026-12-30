@@ -787,6 +787,7 @@ static void vfs_smoke_test(void) {
     if (vfs_mkdir("/etc") != VFS_OK || vfs_mkdir("/etc") != VFS_ERR_EXIST) {
         PANIC("VFS test failed: mkdir /etc semantics broken");
     }
+    if (vfs_mkdir("/mnt") != VFS_OK) PANIC("Cannot create /mnt");
     if (vfs_mkdir("/tmp") != VFS_OK) {
         PANIC("VFS test failed: mkdir /tmp failed");
     }
@@ -1713,7 +1714,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.1 preview", ARCH_NAME);
+    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.2 FAT32 preview", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

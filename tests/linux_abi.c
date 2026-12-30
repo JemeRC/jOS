@@ -43,6 +43,8 @@ int main(void) {
 #if !JOS_TEST_LINUX_X64
     assert(linux_dispatch(PIPE, 1, 1, 0) == -22);
 #endif
+    reply = SYS_ERR_NOSPC;
+    assert(linux_dispatch(WRITE, 1, 0, 1) == -28);
     reply = SYS_ERR_NOMEM;
     assert(linux_dispatch(BRK, ~0ULL, 0, 0) == SYS_HEAP_BASE && op == SYS_BRK);
     reply = SYS_ERR_NAMETOOLONG;

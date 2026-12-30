@@ -652,6 +652,33 @@ void task_exit(void) {
     task_exit_code(0);
 }
 
+// Caller holds the VFS namespace lock. Compare whole path components so
+// that /mnt/a and /mnt/abc remain independent. FAT short names fold ASCII.
+static int cwd_matches(const char* cwd, const char* path, UINT64 mount_len) {
+    for (UINT64 i = 0; *path; ++i, ++path, ++cwd) {
+        int fold_case = mount_len && i > mount_len;
+        char a = *cwd, b = *path;
+        if (fold_case && a >= 'a' && a <= 'z') a -= 'a'-'A';
+        if (fold_case && b >= 'a' && b <= 'z') b -= 'a'-'A';
+        if (a != b) return 0;
+    }
+    return !*cwd || *cwd == '/';
+}
+
+int task_cwd_under(const char* path, UINT64 mount_len) {
+    UINT64 flags = arch_irq_save();
+    int busy = 0;
+    for (UINT32 i = 0; i < SCHED_MAX_TASKS; i++) {
+        const Task* t = &g_tasks[i];
+        if (t->used && t->state != TASK_DEAD && cwd_matches(t->cwd,path,mount_len)) {
+            busy = 1;
+            break;
+        }
+    }
+    arch_irq_restore(flags);
+    return busy;
+}
+
 // Called while VFS serializes directory changes and unlink.
 int task_cwd_in_use(const char* path) {
     UINT64 flags = arch_irq_save();

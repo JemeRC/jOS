@@ -59,7 +59,18 @@
 #define SYS_GETPPID          29U
 #define SYS_PIPE             30U  // (int fds[2])
 #define SYS_BRK              31U  // (new_break), zero queries the current break
-#define SYS_COUNT            32U
+#define SYS_MOUNT            32U  // (partition, directory, read_only)
+#define SYS_UMOUNT           33U  // (directory)
+#define SYS_SYNC             34U
+#define SYS_FSINFO           35U  // (index, SysFsInfo*), 1 if present, 0 at end
+#define SYS_COUNT            36U
+
+typedef struct SysFsInfo {
+    UINT64 bytes, free_bytes;
+    UINT32 read_only;
+    char device[16];
+    char path[SYS_PATH_MAX];
+} SysFsInfo;
 
 // A private, initially empty user heap. Only committed pages consume frames.
 #define SYS_HEAP_BASE        0x02000000ULL
@@ -112,6 +123,7 @@ typedef struct SysEnvVar {
 #define SYS_ERR_WINRT        -21
 #define SYS_ERR_ABI          -22
 #define SYS_ERR_IO           -23
+#define SYS_ERR_NOSPC        -24
 
 // Open flags (mirror VFS_O_*).
 #define SYS_O_RDONLY         (1U << 0)

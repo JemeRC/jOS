@@ -128,6 +128,9 @@ help:
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
 	@echo "  make check-soft-float - Compare software arithmetic with host hardware"
 	@echo "  make check-riscv-fp   - Boot one RV64 image with D, F only and no FPU"
+	@echo "  make run-fat32       - Start BIOS with a persistent FAT32 test partition"
+	@echo "  make check-fat32     - Test FAT32 with the host VirtIO model"
+	@echo "  make check-fat32-qemu - Test file persistence across boots on three architectures"
 	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
 	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
@@ -185,6 +188,21 @@ check-hard-float:
 	$(BUILD_DIR)/tests/fp-state
 	@echo "Hard-float context test passed on $(FP_HOST_ARCH)"
 
+.PHONY: check-fat32 check-fat32-qemu
+check-fat32:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/fat32.c \
+		src/kernel/drivers/virtio/queue.c src/kernel/drivers/block/block.c \
+		src/kernel/drivers/block/partition.c src/kernel/fs/block_nodes.c \
+		src/kernel/fs/vfs.c src/kernel/fs/tmpfs.c src/kernel/fs/fat32.c \
+		src/kernel/fs/fat32_disk.c -o $(BUILD_DIR)/tests/fat32
+	python3 -B tests/fat32_image.py --check $(BUILD_DIR)/tests/fat32
+
+check-fat32-qemu: check-fat32 bios-64 arm64 riscv64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+
 .PHONY: check-storage
 check-storage:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -219,7 +237,7 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-fat32-qemu check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
@@ -275,6 +293,8 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/sync/sync.c \
 	$(SOURCE_DIR)/kernel/drivers/input.c \
 	$(SOURCE_DIR)/kernel/shell/jShell.c \
+	$(SOURCE_DIR)/kernel/fs/fat32_disk.c \
+	$(SOURCE_DIR)/kernel/fs/fat32.c \
 	$(SOURCE_DIR)/kernel/fs/vfs.c \
 	$(SOURCE_DIR)/kernel/fs/pipe.c \
 	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
@@ -586,6 +606,13 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@dd if=$(BUILD_DIR)/stage1.bin of=$@ bs=1 seek=90 skip=90 count=422 conv=notrunc status=none
 	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
+
+.PHONY: run-fat32
+run-fat32: bios-64
+	python3 -B tests/fat32_image.py jos-fat32.img
+	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \
+		-drive if=none,id=storage,file=jos-fat32.img,format=raw \
+		-device virtio-blk-pci,drive=storage,disable-legacy=on $(QEMU_SERIAL)
 
 .PHONY: run-storage
 run-storage: bios-64

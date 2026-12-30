@@ -12,7 +12,7 @@ import tempfile
 import storage_image
 
 
-def check_console(vm, arch="x86_64", verify_saved=False):
+def check_console(vm, arch="x86_64", verify_saved=False, scenario=None):
     with selectors.DefaultSelector() as selector:
         selector.register(vm.stdout, selectors.EVENT_READ)
 
@@ -56,6 +56,9 @@ def check_console(vm, arch="x86_64", verify_saved=False):
         context = {"hard": b"double", "single": b"single", "soft": b"off"}[hardware]
         command(b"cpuinfo", b"Architecture: " + arch.encode(), b"Hardware: fp32=",
                 b"FP context: " + context, b"User FP: " + profile.encode())
+        if scenario:
+            scenario(command, verify_saved)
+            return
         command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk",
                 b"pci " if arch == "x86_64" else b"mmio ")
         command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",
@@ -181,7 +184,7 @@ def main(image, arch="x86_64"):
             storage_image.verify(disk.read(), saved=True)
 
 
-def run_guest(image, arch, disk, verify_saved):
+def run_guest(image, arch, disk, verify_saved, console=check_console):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-no-reboot", "-net", "none",
@@ -219,7 +222,7 @@ def run_guest(image, arch, disk, verify_saved):
         with tempfile.TemporaryFile() as errors, subprocess.Popen(
                 args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as vm:
             try:
-                check_console(vm, arch, verify_saved)
+                console(vm, arch, verify_saved)
             except Exception as exc:
                 status = vm.poll()
                 errors.seek(0)

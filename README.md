@@ -2,11 +2,39 @@
 
 jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha VI.1 storage preview
+## Alpha VI.2 FAT32 preview
+
+Use `make run-fat32` for a persistent 37 MiB VirtIO test image, `jos-fat32.img`.
+The x86-64 BIOS guest starts with an empty `/mnt` directory. Run these commands
+at the jOS prompt on the first boot.
+
+```sh
+mount /dev/vda1 /mnt
+df
+mkdir /mnt/docs
+echo Hello from jOS > /mnt/docs/test.txt
+cp /bin/echo /mnt/run
+sync
+umount /mnt
+```
+
+Close QEMU, start `make run-fat32` again and read the same files.
+
+```sh
+mount /dev/vda1 /mnt
+cat /mnt/docs/test.txt
+/mnt/run Hello from disk
+umount /mnt
+```
+
+The preview supports short ASCII 8.3 names. Only the dedicated test partition
+allows FAT writes. The root filesystem is still volatile. See the [FAT32
+guide](docs/fat32.md) for limits, recovery and tests. Run `make check-fat32`
+on the host or `make check-fat32-qemu` for two boots on each target.
+
+### Raw sector demo
 
 jOS now transfers raw sectors through VirtIO Block on QEMU. The [storage guide](docs/storage.md) covers PCI on x86-64, MMIO on AArch64 and RV64, MBR and GPT partitions, and write restrictions. The root filesystem still lives in RAM.
-
-### Try a write across two boots
 
 On the Linux host, install the [BIOS build tools](#tools-by-target) and Python 3, then run `make run-storage`. This x86-64 demo creates `jos-scratch.img` in the repository root and reuses it across boots. In the jOS user shell, run the following commands.
 
@@ -18,9 +46,9 @@ echo jOS saved data > /dev/vda1
 cat /dev/vda1
 ```
 
-Close QEMU after the prompt returns. Run `make run-storage` again, then `cat /dev/vda1`. The first line should still read `jOS saved data`. The second sector should still contain `jOS sector two`. This test partition is a fixed 1024-byte region. A shorter write leaves trailing bytes intact. Regular files under `/` disappear on reboot.
+Close QEMU after the prompt returns. Run `make run-storage` again, then `cat /dev/vda1`. The first line should still read `jOS saved data`. The second sector should still contain `jOS sector two`. This test partition is a fixed 1024-byte region. A shorter write leaves trailing bytes intact. Files stored in tmpfs disappear on reboot.
 
-`make check-storage` tests the queue, PCI transport, partitions and byte access with a modeled controller. `make check-foundation` exercises the [kernel foundation](docs/kernel-foundation.md). `make check-architectures` also boots each QEMU target twice with a temporary disk and verifies the entire image between runs.
+`make check-storage` tests the queue, PCI transport, partitions and byte access with a modeled controller. `make check-foundation` exercises the [kernel foundation](docs/kernel-foundation.md). `make check-architectures` runs the FAT32 suite and two raw storage boots per QEMU target with disposable images.
 
 ## Application compatibility
 
@@ -67,7 +95,7 @@ The kernel manages physical and virtual memory, handles interrupts, schedules ta
 For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b alpha-vi.1/storage https://github.com/JemeRC/jOS.git
+git clone -b feature/fat32 https://github.com/JemeRC/jOS.git
 cd jOS
 make run-bios-64
 ```
@@ -203,7 +231,7 @@ For the `unistd.h` wrappers, `sys_chdir(path)` returns zero on success. `sys_get
 
 ## Longer-term goals
 
-The project aims to add a persistent filesystem, USB and networking drivers, an init system, user logins and a graphical desktop with native applications.
+The project aims to add a persistent root filesystem, USB and networking drivers, an init system, user logins and a graphical desktop with native applications.
 
 ## License
 

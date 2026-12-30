@@ -4,6 +4,7 @@
 const char* const sh_builtins[] = {
     "help", "pid", "exit", "cd", "pwd", "mkdir", "touch", "rm", "rmdir", "cp", "mv",
     "env", "export", "unset", "jobs", "wait", "kill", "ps", "history", "clear",
+    "mount", "umount", "df", "sync",
     "uname", "cpuinfo", "uptime", "free", "file", 0
 };
 
@@ -151,8 +152,47 @@ static int describe_file(const char* path) {
     return 0;
 }
 
+static int show_volumes(void) {
+    for (UINT64 i = 0;; ++i) {
+        SysFsInfo info;
+        long rc = sys_call6(SYS_FSINFO,i,(UINT64)&info,0,0,0,0);
+        if (rc < 0) return sh_error("df",0,rc);
+        if (!rc) {
+            if (!i) u_puts("No FAT32 volumes mounted\n");
+            return 0;
+        }
+        u_puts("/dev/");
+        u_puts(info.device);
+        u_puts(info.read_only ? " FAT32 ro " : " FAT32 rw ");
+        sh_print_number((long)(info.free_bytes/1024));
+        u_puts(" KiB free of ");
+        sh_print_number((long)(info.bytes/1024));
+        u_puts(" KiB on ");
+        u_puts(info.path);
+        u_puts("\n");
+    }
+}
+
 int sh_builtin(int argc, char** argv) {
     const char* op = argv[0];
+    if (!u_strcmp(op, "mount")) {
+        if (argc == 1) return show_volumes();
+        int ro = !u_strcmp(argv[1], "-r");
+        if (argc != 3+ro) return usage("mount [-r] /dev/partition directory");
+        long rc = sys_call6(SYS_MOUNT,(UINT64)argv[1+ro],(UINT64)argv[2+ro],ro,0,0,0);
+        return rc < 0 ? sh_error(op,argv[2+ro],rc) : 0;
+    }
+    if (!u_strcmp(op, "umount")) {
+        if (argc != 2) return usage("umount directory");
+        long rc = sys_call6(SYS_UMOUNT,(UINT64)argv[1],0,0,0,0,0);
+        return rc < 0 ? sh_error(op,argv[1],rc) : 0;
+    }
+    if (!u_strcmp(op, "df")) return argc == 1 ? show_volumes() : usage("df");
+    if (!u_strcmp(op, "sync")) {
+        if (argc != 1) return usage("sync");
+        long rc = sys_call6(SYS_SYNC,0,0,0,0,0,0);
+        return rc < 0 ? sh_error(op,0,rc) : 0;
+    }
     if (!u_strcmp(op, "file")) return argc == 2 ? describe_file(argv[1]) : usage("file PATH");
     if (!u_strcmp(op, "cd")) return change_dir(argc, argv);
     if (!u_strcmp(op, "jobs") || !u_strcmp(op, "wait") || !u_strcmp(op, "kill"))
@@ -185,6 +225,7 @@ int sh_builtin(int argc, char** argv) {
         }
         u_puts("\nprograms: hello echo ls cat sleep sh\n"
                "Use quotes, $NAME, ;, &, |, <, > and >>. Tab completes, arrows edit, Ctrl+C interrupts.\n"
+               "Storage: mount [-r] /dev/vda1 /mnt, df, sync, umount /mnt\n"
                "Inspect: file /bin/probe.exe (Windows preview on x86_64 and aarch64)\n"
                "Linux ABI preview: linux /bin/abi-probe\n"
                "Try: echo hello | cat > message; cat < message\n");

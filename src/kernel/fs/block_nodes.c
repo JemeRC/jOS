@@ -8,7 +8,7 @@
 #include <lib/string.h>
 
 typedef struct {
-    VfsNode node;
+    VfsNode node, volume;
     const BlockDevice* disk;
     UINT64 first;
     char name[16];
@@ -56,7 +56,10 @@ static long write_view(VfsNode* node, UINT64 offset, const void* buf, UINT64 len
 static const VfsOps ro = { .read = read_view, .positioned = 1 };
 static const VfsOps rw = { .read = read_view, .write = write_view, .positioned = 1 };
 
-static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64 size, int writable) {
+typedef enum { RAW_ONLY, PARTITION_RO, FAT_TEST } VolumeAccess;
+
+static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64 size,
+                    int writable, VolumeAccess filesystem) {
     if (count == sizeof(views)/sizeof(views[0])) return;
     View* v = &views[count];
     v->disk = b;
@@ -66,6 +69,14 @@ static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64
     vfs_node_init(&v->node, 101000U + count, VFS_NODE_DEV, writable ? 0600U : 0400U,
                   writable ? &rw : &ro, v);
     v->node.size = size * 512;
+    // Private partition handle. Raw devfs access remains read-only even when
+    // FAT metadata can be written. Both paths go through storage_lock.
+    if (filesystem != RAW_ONLY) {
+        int allow = filesystem == FAT_TEST && b->write;
+        vfs_node_init(&v->volume, v->node.ino, VFS_NODE_DEV, allow ? 0600U : 0400U,
+                      allow ? &rw : &ro, v);
+        v->volume.size = v->node.size;
+    }
     count++;
 }
 
@@ -77,12 +88,12 @@ void block_nodes_init(void) {
         const BlockDevice* b = d->block;
         if (!b || b->size != 512 || !b->count || b->count > 0x7fffffffffffffffULL / 512) continue;
         if (d->bus == BUS_PLATFORM && !strcmp(d->name, "ram0")) {
-            publish("ram0", b, 0, b->count, 1);
+            publish("ram0", b, 0, b->count, 1, RAW_ONLY);
             continue;
         }
         if (d->virtio_type != 2 || letter >= 4) continue;
         char disk[4] = { 'v', 'd', (char)('a'+letter++), 0 };
-        publish(disk, b, 0, b->count, 0);
+        publish(disk, b, 0, b->count, 0, RAW_ONLY);
         PartitionTable t;
         int rc = partition_scan(b, &t);
         if (rc) {
@@ -95,9 +106,11 @@ void block_nodes_init(void) {
             const Partition* part = &t.entries[j];
             char name[16];
             kformat(name, sizeof(name), "%s%u", disk, part->number);
-            publish(name, b, part->first, part->count, part->scratch);
+            publish(name, b, part->first, part->count, part->scratch,
+                    part->scratch ? RAW_ONLY : part->fat_test ? FAT_TEST : PARTITION_RO);
             klog_info("disk", "%s: start=%llu sectors=%llu %s", name, part->first,
-                      part->count, part->scratch && b->write ? "scratch-rw" : "ro");
+                      part->count, part->scratch && b->write ? "scratch-rw" :
+                      part->fat_test && b->write ? "fat32-rw (raw ro)" : "ro");
         }
     }
 }
@@ -107,6 +120,12 @@ UINT32 block_node_count(void) { return count; }
 VfsNode* block_lookup(const char* name) {
     for (UINT32 i = 0; i < count; i++)
         if (!strcmp(views[i].name, name)) return &views[i].node;
+    return 0;
+}
+
+VfsNode* block_volume(const char* name) {
+    for (UINT32 i = 0; i < count; i++)
+        if (views[i].volume.ops && !strcmp(views[i].name, name)) return &views[i].volume;
     return 0;
 }
 
