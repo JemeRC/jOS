@@ -16,9 +16,12 @@
 // Base (radix) of exponent representation.
 #define FLT_RADIX        __FLT_RADIX__
 
-// Rounding mode for floating-point addition (1 = round to nearest-even).
-// Matches the initial FPU/MXCSR/FPCR/fcsr state until <fenv.h> is added.
-#define FLT_ROUNDS       1
+// Hardware encoding differs by architecture. Report the C value at runtime.
+#ifdef __cplusplus
+extern "C"
+#endif
+int __jlibc_flt_rounds(void);
+#define FLT_ROUNDS       (__jlibc_flt_rounds())
 
 // Expression evaluation format (C99).
 #ifdef __FLT_EVAL_METHOD__

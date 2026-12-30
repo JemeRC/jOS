@@ -124,7 +124,7 @@ long atol(const char* nptr);
 long long atoll(const char* nptr);
 
 #ifdef JLIBC_ENABLE_FLOAT
-// Parses a floating-point number (deferred until user-space FP context is guaranteed).
+// Parses a floating-point number (text conversion pending).
 double atof(const char* nptr);
 #endif
 
@@ -143,7 +143,7 @@ unsigned long long strtoull(const char* restrict nptr, char** restrict endptr,
                             int base);
 
 #ifdef JLIBC_ENABLE_FLOAT
-// Floating-point conversions (deferred until FPU/SSE/NEON context switching lands).
+// Floating-point conversions (text conversion pending).
 double strtod(const char* restrict nptr, char** restrict endptr);
 float strtof(const char* restrict nptr, char** restrict endptr);
 long double strtold(const char* restrict nptr, char** restrict endptr);

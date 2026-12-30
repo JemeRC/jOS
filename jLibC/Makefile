@@ -37,7 +37,7 @@ else
     ARCHIVER     = $(AR)
 endif
 
-COMMON_CPPFLAGS  = -I$(INCLUDE_DIR) -I$(SOURCE_DIR) -I$(USER_SRC)
+COMMON_CPPFLAGS  = -I$(SOURCE_DIR) -I$(USER_SRC)
 COMMON_CFLAGS    = -ffunction-sections -fdata-sections
 
 # --- x86_64 Toolchain Flags ---
@@ -51,7 +51,7 @@ COMPILER_FLAGS_RISCV64 = $(USER_CFLAGS_riscv64) $(COMMON_CPPFLAGS) $(COMMON_CFLA
 
 # --- Host Unit-Test Toolchain Flags (ASan + UBSan) ---
 HOST_SAN_FLAGS         = -fsanitize=address,undefined -fno-omit-frame-pointer -g
-HOST_LIB_FLAGS         = -std=c11 -fno-builtin -O1 -Wall -Wextra -Werror \
+HOST_LIB_FLAGS         = -DJOS_HARD_FLOAT=1 -frounding-math -ffp-contract=off -std=c11 -fno-builtin -O1 -Wall -Wextra -Werror \
                          -I$(INCLUDE_DIR) -I$(SOURCE_DIR) \
                          -I$(USER_SRC) -I$(USER_SRC)/../src/include \
                          -include $(TEST_DIR)/host_prefix.h $(HOST_SAN_FLAGS)
@@ -135,6 +135,7 @@ JLIBC_SRCS = \
 	$(SOURCE_DIR)/strings/strings.c \
 	$(SOURCE_DIR)/utsname/utsname.c \
 	$(SOURCE_DIR)/fenv/fenv.c \
+	$(SOURCE_DIR)/fenv/hard_float.c \
 	$(SOURCE_DIR)/spawn/spawn.c \
 	$(SOURCE_DIR)/uio/uio.c \
 	$(SOURCE_DIR)/wait/wait.c \
@@ -160,6 +161,9 @@ LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC
 
 # Changes to shared compiler settings must also rebuild existing objects.
 $(LIB_OBJS_X86_64) $(LIB_OBJS_AA64) $(LIB_OBJS_RISCV64): Makefile $(USER_SRC)/arch.mk
+$(LIB_OBJS_X86_64): $(BUILD_DIR)/x86_64/$(FP_STAMP)
+$(LIB_OBJS_AA64): $(BUILD_DIR)/aarch64/$(FP_STAMP)
+$(LIB_OBJS_RISCV64): $(BUILD_DIR)/riscv64/$(FP_STAMP)
 
 # --- x86_64 ---
 x86_64: $(LIB_X86_64)

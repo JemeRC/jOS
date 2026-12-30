@@ -23,13 +23,15 @@ JLIBC_DEPS := $(wildcard $(JLIBC_DIR)/Makefile \
                          $(JLIBC_DIR)/include/*.h \
                          $(JLIBC_DIR)/include/*/*.h \
                          $(JLIBC_DIR)/src/*/*.h \
+                         $(JLIBC_DIR)/src/*/*.S \
+                         $(JLIBC_DIR)/src/*/*.inc \
                          $(JLIBC_DIR)/src/*/*.c) \
               $(USER_SRC)/arch.mk \
               $(USER_SRC)/jos_user.h \
               $(USER_SRC)/../src/include/syscall_abi.h \
               $(USER_SRC)/../src/include/bootinfo.h
 
-USER_JLIBC_FLAGS    := -I$(JLIBC_DIR)/include -ffunction-sections -fdata-sections
+USER_JLIBC_FLAGS    := -ffunction-sections -fdata-sections
 USER_LDFLAGS_COMMON := --gc-sections
 
 PROGS := hello echo ls cat sleep sh
@@ -44,22 +46,22 @@ native_elfs = $(addprefix $(OUT_DIR)/$(1)/,$(addsuffix .elf,$(PROGS)))
 user-programs: $(foreach arch,$(USER_ARCHES),$(call user_elfs,$(arch)))
 
 define user_rules
-$(JLIBC_OUT)/$(1)/libc.a: $(JLIBC_DEPS)
-	@$$(MAKE) -C $(JLIBC_DIR) BUILD_DIR=$(JLIBC_OUT) $(1)
+$(JLIBC_OUT)/$(1)/libc.a: $(JLIBC_DEPS) $(JLIBC_OUT)/$(1)/$(FP_STAMP)
+	@$$(MAKE) -C $(JLIBC_DIR) BUILD_DIR=$(JLIBC_OUT) USER_FP=$(USER_FP) $(1)
 
-$(OUT_DIR)/$(1)/crt0.o: $(USER_SRC)/crt0.S
+$(OUT_DIR)/$(1)/crt0.o: $(USER_SRC)/crt0.S $(USER_SRC)/arch.mk $(OUT_DIR)/$(1)/$(FP_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) -MMD -MP -c $$< -o $$@
 
-$(OUT_DIR)/$(1)/%.o: $(USER_SRC)/%.c
+$(OUT_DIR)/$(1)/%.o: $(USER_SRC)/%.c $(USER_SRC)/arch.mk $(OUT_DIR)/$(1)/$(FP_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) $$(USER_JLIBC_FLAGS) -MMD -MP -c $$< -o $$@
 
-$(OUT_DIR)/$(1)/hello.elf: $(OUT_DIR)/$(1)/alpha_v.o
+$(OUT_DIR)/$(1)/hello.elf: $(OUT_DIR)/$(1)/alpha_v.o $(OUT_DIR)/$(1)/hard_float.o
 
 $(OUT_DIR)/$(1)/sh.elf: $(addprefix $(OUT_DIR)/$(1)/shell/,$(addsuffix .o,$(SH_MODULES)))
 
-$(OUT_DIR)/$(1)/abi_probe.o: $(USER_SRC)/abi_probe.S
+$(OUT_DIR)/$(1)/abi_probe.o: $(USER_SRC)/abi_probe.S $(USER_SRC)/arch.mk $(OUT_DIR)/$(1)/$(FP_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) -c $$< -o $$@
 
@@ -99,7 +101,7 @@ $(OUT_DIR)/$(1)/probe.obj: $(USER_SRC)/windows/probe.c
 $(OUT_DIR)/$(1)/probe.exe: $(OUT_DIR)/$(1)/probe.obj $(OUT_DIR)/$(1)/kernel32.lib
 	$$(WIN_LD) /entry:start /nodefaultlib /subsystem:console /machine:$$(win_machine_$(1)) /timestamp:0 /out:$$@ $$^
 
-$(OUT_DIR)/$(1)/windows/start.o: $(USER_SRC)/windows/start.S
+$(OUT_DIR)/$(1)/windows/start.o: $(USER_SRC)/windows/start.S $(USER_SRC)/arch.mk $(OUT_DIR)/$(1)/$(FP_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(USER_CC) $$(USER_CFLAGS_$(1)) -c $$< -o $$@
 

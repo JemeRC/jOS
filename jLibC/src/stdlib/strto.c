@@ -4,8 +4,7 @@
 // Target:      User-space (x86_64, AArch64, RISC-V 64)
 // Description: Implements strtol/strtoul/strtoll/strtoull and atoi/atol/atoll
 //              with strict ISO C overflow and endptr semantics. Floating-point
-//              conversions are stubbed (ENOSYS) until user-space FPU/SSE/NEON
-//              context switching is guaranteed by the kernel.
+//              text conversions are still placeholders (ENOSYS).
 // ==============================================================================
 
 #include <stdlib.h>
@@ -134,9 +133,8 @@ long long atoll(const char* nptr) {
 // ==============================================================================
 // 2. FLOATING-POINT CONVERSIONS (DEFERRED)
 // ==============================================================================
-// Guarded behind JLIBC_ENABLE_FLOAT because x86_64 (-mno-sse) and AArch64
-// (-mgeneral-regs-only) reject FP return types at the ABI level until
-// user-space FPU/SSE/NEON context switching is enabled.
+// Hardware arithmetic and decimal parsing are independent. Never expose the
+// ENOSYS placeholders just because the user ABI supports FP registers.
 
 #ifdef JLIBC_ENABLE_FLOAT
 

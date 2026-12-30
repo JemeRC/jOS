@@ -3,7 +3,11 @@
 -ffreestanding
 -fno-builtin
 -mno-red-zone
--mno-sse
+-msse2
+-mno-avx
+-DJOS_HARD_FLOAT=1
+-frounding-math
+-ffp-contract=off
 -mno-mmx
 -Iinclude
 -Isrc

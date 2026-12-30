@@ -7,7 +7,7 @@
 //              (-, +, space, #, 0), width/precision (including '*'), length
 //              modifiers (hh, h, l, ll, z, t, j), and conversions
 //              (d, i, u, o, x, X, c, s, p, n, %). Floating-point formats are
-//              deferred until user-space FPU/SSE/NEON context switching lands.
+//              deferred until decimal formatting is implemented.
 // ==============================================================================
 
 #include "stdio_internal.h"

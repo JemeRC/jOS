@@ -40,9 +40,12 @@ def check_console(vm, arch="x86_64", verify_saved=False):
             vm.stdin.flush()
             return expect(prompt, *markers)
 
-        expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
-               b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
-               b"jOS user shell (/bin/sh)")
+        boot = expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
+                      b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
+                      b"jOS user shell (/bin/sh)")
+        if os.environ.get("USER_FP", "hard") == "hard":
+            if b"Hard-float process isolation passed" not in boot:
+                raise RuntimeError("Missing hard-float boot test")
         command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=virtio-blk",
                 b"pci " if arch == "x86_64" else b"mmio ")
         command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",

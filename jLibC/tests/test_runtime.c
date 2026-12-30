@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fenv.h>
+#include <jos/hard_float.h>
 #include <float.h>
 #include <getopt.h>
 #include <inttypes.h>
@@ -1138,6 +1139,25 @@ static int test_fenv_header(void) {
     CHECK(fegetround() == FE_TONEAREST);
     CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
     CHECK(fetestexcept(FE_ALL_EXCEPT) == 0);
+
+    // Execute both hardware precisions. Verify signed zero, subnormal inputs,
+    // NaN and hardware flags separately from the future libm errno policy.
+    CHECK(FLT_ROUNDS == 1 && jos_sqrtf_hw(2.25f) == 1.5f);
+    CHECK(jos_sqrt_hw(6.25) == 2.5);
+    CHECK(__builtin_signbit(jos_sqrt_hw(-0.0)));
+    CHECK(jos_sqrt_hw(DBL_TRUE_MIN) == 0x1p-537);
+    CHECK(__builtin_isinf(jos_sqrtf_hw(__builtin_inff())));
+    CHECK(__builtin_isnan(jos_sqrt_hw(-1.0)));
+    CHECK(fetestexcept(FE_INVALID) == FE_INVALID);
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
+    CHECK(fesetround(FE_DOWNWARD) == 0 && FLT_ROUNDS == 3);
+    double lo = jos_sqrt_hw(2.0);
+    float lof = jos_sqrtf_hw(2.0f);
+    CHECK(fesetround(FE_UPWARD) == 0 && FLT_ROUNDS == 2);
+    CHECK(jos_sqrt_hw(2.0) > lo && jos_sqrtf_hw(2.0f) > lof);
+    CHECK(fetestexcept(FE_INEXACT) == FE_INEXACT);
+    CHECK(fesetround(FE_TOWARDZERO) == 0 && FLT_ROUNDS == 0);
+    CHECK(fesetenv(FE_DFL_ENV) == 0);
 
     // Individual raise/clear/test.
     CHECK(feraiseexcept(FE_DIVBYZERO) == 0);

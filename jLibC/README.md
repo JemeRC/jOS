@@ -8,6 +8,7 @@ Run these commands from the repository root with GNU Make, Clang and either `llv
 
 ```sh
 make -C jLibC test
+make check-hard-float
 make -C jLibC
 make -C jLibC ARCH=x86_64
 make -C jLibC ARCH=aarch64
@@ -49,6 +50,10 @@ The [allocator](src/stdlib/alloc.c) grows the heap in 4 KiB pages using `SYS_BRK
 
 `sys_spawn` inherits only descriptors 0, 1 and 2, skipping any marked `FD_CLOEXEC`. The [shell](../user/shell/pipeline.c) uses `dup2` to connect each child before spawning it and restores its own streams afterwards. See the [boot test](../user/alpha_v.c) for a small example of duplicated pipe descriptors and heap growth.
 
+## Hardware floating point
+
+The default build supports `float` and `double` arithmetic. Use `<float.h>` for limits and `<fenv.h>` for rounding modes and exception flags. See the [hardware guide](../docs/hard-float.md) for the square-root primitives, an example for `math.h`, and the two-process boot test.
+
 ## Processes and directories
 
 `wait()` and `waitpid(-1, ...)` collect a finished child. Use `waitpid(pid, &status, WNOHANG)` to check without blocking. Zero leaves status untouched. A collected PID returns `ECHILD` on a second wait. The [boot test](../user/alpha_v.c) checks this with a short-lived child.
@@ -62,4 +67,4 @@ The [allocator](src/stdlib/alloc.c) grows the heap in 4 KiB pages using `SYS_BRK
 - `tmpfs` files disappear on reboot. `mkdir` accepts the mode for compatibility and the kernel does not enforce permission bits. `rename` moves a regular file within a filesystem and refuses to replace an existing destination.
 - The task has 16 descriptors including the three standard streams. The environment has 12 slots with names up to 23 bytes and values up to 127 bytes.
 - `fork`, `execv`, `execve` and `execvp` return `ENOSYS`. Use `sys_spawn` or `system` to launch a program.
-- Floating-point conversions remain disabled pending user-space floating-point context support. The formatter and scanner handle integer and string conversions.
+- Text conversion for floating-point values is pending. The default library omits `strtod`, `strtof`, `strtold` and `atof`. The formatter and scanner handle integer and string conversions.

@@ -84,7 +84,10 @@ LINKER_FLAGS_KERNEL_AA64   = -m aarch64elf -T $(SOURCE_DIR)/kernel/linker_aa64.l
 # --- Kernel Toolchain (RISC-V 64 - Bare-Metal) ---
 COMPILER_KERNEL_RISCV64       = clang
 LINKER_KERNEL_RISCV64         = ld.lld
-COMPILER_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf -march=rv64gc -mabi=lp64d -mcmodel=medany \
+# Keep kernel code integer-only. switch.S enables F/D locally for the saved
+# user context. Native programs remain separate LP64D ELF files.
+RV_KERNEL_ABI = -march=rv64imac_zicsr_zifencei -mabi=lp64
+COMPILER_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf $(RV_KERNEL_ABI) -mcmodel=medany \
                                 -g -ffreestanding -Wall -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 LINKER_FLAGS_KERNEL_RISCV64   = -m elf64lriscv -T $(SOURCE_DIR)/kernel/linker_riscv64.ld
 
@@ -123,6 +126,7 @@ help:
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
 	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
+	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
 	@echo "  make check-abi    - Test both Linux syscall tables on the host"
@@ -146,6 +150,17 @@ help:
 HOST_CC ?= cc
 .PHONY: check-shell check-architectures check-abi check-exec
 EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
+FP_HOST_ARCH ?= $(firstword $(subst -, ,$(shell $(HOST_CC) -dumpmachine)))
+.PHONY: check-hard-float
+check-hard-float:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -O2 -fno-builtin -frounding-math -ffp-contract=off \
+		-DJOS_HARD_FLOAT=1 -IjLibC/include tests/fp_state.c \
+		jLibC/src/fenv/fenv.c jLibC/src/fenv/hard_float.c \
+		src/kernel/arch/$(FP_HOST_ARCH)/switch.S -o $(BUILD_DIR)/tests/fp-state
+	$(BUILD_DIR)/tests/fp-state
+	@echo "Hard-float context test passed on $(FP_HOST_ARCH)"
+
 .PHONY: check-storage
 check-storage:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -180,7 +195,7 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
@@ -274,7 +289,7 @@ KERNEL_ARCH_SRCS_RISCV64 = \
 
 ASM_FLAGS_KERNEL_X86_64  = --target=x86_64-none-elf -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 ASM_FLAGS_KERNEL_AA64    = --target=aarch64-none-elf -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
-ASM_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf -march=rv64gc -mabi=lp64d -mcmodel=medany -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
+ASM_FLAGS_KERNEL_RISCV64 = --target=riscv64-none-elf $(RV_KERNEL_ABI) -mcmodel=medany -g -I$(INCLUDE_DIR) -I$(SOURCE_DIR)/kernel
 
 KERNEL_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_x86_64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_x86_64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_X86_64)))
 KERNEL_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_aa64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_aa64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_AA64)))
@@ -286,6 +301,7 @@ OUT_DIR := $(BUILD_DIR)/user
 include user/Makefile
 $(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64) $(call win_inputs,x86_64)
 $(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64) $(call win_inputs,aarch64)
+$(KERNEL_OBJS_RISCV64): Makefile
 $(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64) $(call win_inputs,riscv64)
 
 -include $(KERNEL_OBJS_X86_64:.o=.d) $(KERNEL_OBJS_AA64:.o=.d) $(KERNEL_OBJS_RISCV64:.o=.d)

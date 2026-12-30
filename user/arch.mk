@@ -2,13 +2,23 @@
 # Override with `make USER_FP=soft` (default: hard).
 USER_FP ?= hard
 
-INC    := -I$(USER_SRC)/../src/include
+# Prefer the public C headers (notably elf.h) over kernel-only names.
+INC    := -I$(USER_SRC)/../jLibC/include -I$(USER_SRC)/../src/include
 COMMON := -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -O2 -Wall -Wextra -Werror $(INC)
 
+# Objects built with different calling conventions must never be reused.
+# Each output directory has exactly one stamp, even across hard -> soft -> hard.
+FP_STAMP := .user-fp-$(USER_FP)
+%/$(FP_STAMP):
+	@mkdir -p $(@D)
+	@rm -f $(@D)/.user-fp-hard $(@D)/.user-fp-soft
+	@touch $@
+
 ifeq ($(USER_FP),hard)
+    COMMON += -frounding-math -ffp-contract=off
     X64_FP_FLAGS  := -msse2 -mno-mmx -mno-avx -mno-avx512f -DJOS_HARD_FLOAT=1
     AA64_FP_FLAGS := -march=armv8-a+fp+simd -DJOS_HARD_FLOAT=1
-    RV64_FP_FLAGS := -march=rv64imafdc -mabi=lp64d -DJOS_HARD_FLOAT=1
+    RV64_FP_FLAGS := -march=rv64gc -mabi=lp64d -DJOS_HARD_FLOAT=1
 else ifeq ($(USER_FP),soft)
     X64_FP_FLAGS  := -msoft-float -mno-sse -mno-mmx -DJOS_HARD_FLOAT=0
     AA64_FP_FLAGS := -mgeneral-regs-only -DJOS_HARD_FLOAT=0

@@ -6,8 +6,7 @@
 //              single-character pushback source abstraction. Supports assignment
 //              suppression ('*'), field widths, length modifiers (hh, h, l, ll,
 //              z, t, j), and conversions (d, i, u, o, x, X, p, c, s, [...], n, %).
-//              Floating-point conversions are deferred until FPU context switch
-//              support is active in user-space.
+//              Floating-point input still needs a text-to-number converter.
 // ==============================================================================
 
 #include "stdio_internal.h"

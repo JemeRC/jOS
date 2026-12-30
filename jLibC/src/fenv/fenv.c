@@ -5,12 +5,39 @@
 // ==============================================================================
 
 #include <fenv.h>
+#include <float.h>
 #include <stddef.h>
 
 // ==============================================================================
-// x86_64 (x87 FPU + SSE MXCSR)
+// Integer-only user build
 // ==============================================================================
-#if defined(__x86_64__)
+#if defined(JOS_HARD_FLOAT) && !JOS_HARD_FLOAT
+// The integer-only build cannot emulate exception flags or directed rounding.
+int feclearexcept(int excepts) { (void)excepts; return 0; }
+int fetestexcept(int excepts) { (void)excepts; return 0; }
+int feraiseexcept(int excepts) { return (excepts & FE_ALL_EXCEPT) ? -1 : 0; }
+int fegetexceptflag(fexcept_t* flagp, int excepts) {
+    (void)excepts;
+    if (!flagp) return -1;
+    *flagp = 0;
+    return 0;
+}
+int fesetexceptflag(const fexcept_t* flagp, int excepts) {
+    return flagp && !(*flagp & excepts & FE_ALL_EXCEPT) ? 0 : -1;
+}
+int fegetround(void) { return FE_TONEAREST; }
+int fesetround(int round) { return round == FE_TONEAREST ? 0 : -1; }
+int fegetenv(fenv_t* envp) {
+    if (!envp) return -1;
+    *envp = (fenv_t){0};
+    return 0;
+}
+int feholdexcept(fenv_t* envp) { return fegetenv(envp); }
+int fesetenv(const fenv_t* envp) { return envp ? 0 : -1; }
+int feupdateenv(const fenv_t* envp) { return fesetenv(envp); }
+
+#elif defined(__x86_64__)
+// x87 FPU + SSE MXCSR
 
 #define X87_CW_DEFAULT  0x037FU  // All masked, 64-bit precision, round nearest.
 #define X87_CW_MASK_ALL 0x003FU
@@ -193,16 +220,14 @@ int feupdateenv(const fenv_t* envp) {
     return feraiseexcept(raised);
 }
 
-
 // ==============================================================================
 // AArch64 (FPCR / FPSR)
 // ==============================================================================
 #elif defined(__aarch64__)
 
-#if defined(__ARM_FP)
-
 #define A64_FPCR_RMASK    0x00C00000ULL
-#define A64_FPCR_TRAPMASK 0x00001F00ULL
+#define A64_FPCR_TRAPMASK 0x00009F00ULL // IDE and the five IEEE trap enables
+#define A64_FPSR_IDC      0x80ULL
 
 static inline uint64_t a64_get_fpcr(void) {
     uint64_t v = 0ULL;
@@ -288,7 +313,7 @@ int feholdexcept(fenv_t* envp) {
         return -1;
     }
     a64_set_fpcr(envp->__fpcr & ~A64_FPCR_TRAPMASK);
-    a64_set_fpsr(envp->__fpsr & ~(uint64_t)FE_ALL_EXCEPT);
+    a64_set_fpsr(envp->__fpsr & ~(uint64_t)(FE_ALL_EXCEPT | A64_FPSR_IDC));
     return 0;
 }
 
@@ -317,43 +342,10 @@ int feupdateenv(const fenv_t* envp) {
     return feraiseexcept(raised);
 }
 
-#else
-
-int feclearexcept(int excepts) { (void)excepts; return 0; }
-int fetestexcept(int excepts)  { (void)excepts; return 0; }
-int feraiseexcept(int excepts) { return (excepts & FE_ALL_EXCEPT) ? -1 : 0; }
-int fegetexceptflag(fexcept_t* flagp, int excepts) {
-    (void)excepts;
-    if (flagp == NULL) return -1;
-    *flagp = 0U;
-    return 0;
-}
-int fesetexceptflag(const fexcept_t* flagp, int excepts) {
-    (void)flagp;
-    (void)excepts;
-    return 0;
-}
-int fegetround(void) { return FE_TONEAREST; }
-int fesetround(int round) { return (round == FE_TONEAREST) ? 0 : -1; }
-int fegetenv(fenv_t* envp) {
-    if (envp == NULL) return -1;
-    envp->__fpcr = 0ULL;
-    envp->__fpsr = 0ULL;
-    return 0;
-}
-int feholdexcept(fenv_t* envp) { return fegetenv(envp); }
-int fesetenv(const fenv_t* envp) { return (envp == NULL) ? -1 : 0; }
-int feupdateenv(const fenv_t* envp) { return (envp == NULL) ? -1 : 0; }
-
-#endif
-
-
 // ==============================================================================
 // RISC-V 64 (fcsr / frm / fflags)
 // ==============================================================================
 #elif defined(__riscv) && (__riscv_xlen == 64)
-
-#if defined(__riscv_flen)
 
 static inline uint32_t rv_frflags(void) {
     uint32_t v = 0U;
@@ -473,34 +465,15 @@ int feupdateenv(const fenv_t* envp) {
 }
 
 #else
-
-int feclearexcept(int excepts) { (void)excepts; return 0; }
-int fetestexcept(int excepts)  { (void)excepts; return 0; }
-int feraiseexcept(int excepts) { return (excepts & FE_ALL_EXCEPT) ? -1 : 0; }
-int fegetexceptflag(fexcept_t* flagp, int excepts) {
-    (void)excepts;
-    if (flagp == NULL) return -1;
-    *flagp = 0U;
-    return 0;
-}
-int fesetexceptflag(const fexcept_t* flagp, int excepts) {
-    (void)flagp;
-    (void)excepts;
-    return 0;
-}
-int fegetround(void) { return FE_TONEAREST; }
-int fesetround(int round) { return (round == FE_TONEAREST) ? 0 : -1; }
-int fegetenv(fenv_t* envp) {
-    if (envp == NULL) return -1;
-    *envp = 0U;
-    return 0;
-}
-int feholdexcept(fenv_t* envp) { return fegetenv(envp); }
-int fesetenv(const fenv_t* envp) { return (envp == NULL) ? -1 : 0; }
-int feupdateenv(const fenv_t* envp) { return (envp == NULL) ? -1 : 0; }
-
-#endif
-
-#else
     #error "jLibC <fenv.h>: unsupported target architecture"
 #endif
+
+int __jlibc_flt_rounds(void) {
+    switch (fegetround()) {
+        case FE_TOWARDZERO: return 0;
+        case FE_TONEAREST:  return 1;
+        case FE_UPWARD:     return 2;
+        case FE_DOWNWARD:   return 3;
+        default:            return -1;
+    }
+}
