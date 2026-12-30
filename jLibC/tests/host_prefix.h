@@ -212,4 +212,93 @@
 #define ferror        j_ferror
 #define perror        j_perror
 
+// strings.h
+#define strcasecmp    j_strcasecmp
+#define strncasecmp   j_strncasecmp
+#define ffs           j_ffs
+#define ffsl          j_ffsl
+#define ffsll         j_ffsll
+
+// locale.h
+#define setlocale     j_setlocale
+#define localeconv    j_localeconv
+
+// sys/utsname.h
+#define uname         j_uname
+
+// err.h
+#define warn          j_warn
+#define vwarn         j_vwarn
+#define warnx         j_warnx
+#define vwarnx        j_vwarnx
+#define err           j_err
+#define verr          j_verr
+#define errx          j_errx
+#define verrx         j_verrx
+
+// setjmp.h
+#define setjmp           j_setjmp
+#define longjmp          j_longjmp
+
+// fenv.h
+#define feclearexcept    j_feclearexcept
+#define fegetexceptflag  j_fegetexceptflag
+#define feraiseexcept    j_feraiseexcept
+#define fesetexceptflag  j_fesetexceptflag
+#define fetestexcept     j_fetestexcept
+#define fegetround       j_fegetround
+#define fesetround       j_fesetround
+#define fegetenv         j_fegetenv
+#define feholdexcept     j_feholdexcept
+#define fesetenv         j_fesetenv
+#define feupdateenv      j_feupdateenv
+
+// sys/wait.h
+#define wait                              j_wait
+#define waitpid                           j_waitpid
+
+// spawn.h
+#define posix_spawn                       j_posix_spawn
+#define posix_spawnp                      j_posix_spawnp
+#define posix_spawnattr_init              j_posix_spawnattr_init
+#define posix_spawnattr_destroy           j_posix_spawnattr_destroy
+#define posix_spawnattr_getflags          j_posix_spawnattr_getflags
+#define posix_spawnattr_setflags          j_posix_spawnattr_setflags
+#define posix_spawnattr_getpgroup         j_posix_spawnattr_getpgroup
+#define posix_spawnattr_setpgroup         j_posix_spawnattr_setpgroup
+#define posix_spawn_file_actions_init     j_posix_spawn_file_actions_init
+#define posix_spawn_file_actions_destroy  j_posix_spawn_file_actions_destroy
+#define posix_spawn_file_actions_addopen  j_posix_spawn_file_actions_addopen
+#define posix_spawn_file_actions_addclose j_posix_spawn_file_actions_addclose
+#define posix_spawn_file_actions_adddup2  j_posix_spawn_file_actions_adddup2
+
+// sys/uio.h
+#define readv                             j_readv
+#define writev                            j_writev
+
+// fnmatch.h
+#define fnmatch   j_fnmatch
+
+// glob.h
+#define glob      j_glob
+#define globfree  j_globfree
+
+// ftw.h
+#define ftw       j_ftw
+#define nftw      j_nftw
+
+// search.h
+#define lfind     j_lfind
+#define lsearch   j_lsearch
+#define tsearch   j_tsearch
+#define tfind     j_tfind
+#define tdelete   j_tdelete
+#define twalk     j_twalk
+#define tdestroy  j_tdestroy
+#define hcreate   j_hcreate
+#define hsearch   j_hsearch
+#define hdestroy  j_hdestroy
+#define insque    j_insque
+#define remque    j_remque
+
 #endif

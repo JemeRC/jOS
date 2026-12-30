@@ -55,6 +55,9 @@ HOST_LIB_FLAGS         = -std=c11 -fno-builtin -O1 -Wall -Wextra -Werror \
                          -I$(INCLUDE_DIR) -I$(SOURCE_DIR) \
                          -I$(USER_SRC) -I$(USER_SRC)/../src/include \
                          -include $(TEST_DIR)/host_prefix.h $(HOST_SAN_FLAGS)
+HOST_ASM_FLAGS         = -g -Wall -Wextra -Werror -Wno-unused-command-line-argument \
+                         -DJLIBC_SETJMP_SYM=j_setjmp \
+                         -DJLIBC_LONGJMP_SYM=j_longjmp
 HOST_RUNNER_FLAGS      = -std=c11 -O1 -Wall -Wextra -Werror $(HOST_SAN_FLAGS)
 
 # Preserve backward compatibility with `make ARCH=<arch>` invocations.
@@ -126,15 +129,34 @@ JLIBC_SRCS = \
 	$(SOURCE_DIR)/string/str_ext.c \
 	$(SOURCE_DIR)/string/str_scan.c \
 	$(SOURCE_DIR)/unistd/stat.c \
-	$(SOURCE_DIR)/unistd/unistd.c
+	$(SOURCE_DIR)/unistd/unistd.c \
+	$(SOURCE_DIR)/err/err.c \
+	$(SOURCE_DIR)/locale/locale.c \
+	$(SOURCE_DIR)/strings/strings.c \
+	$(SOURCE_DIR)/utsname/utsname.c \
+	$(SOURCE_DIR)/fenv/fenv.c \
+	$(SOURCE_DIR)/spawn/spawn.c \
+	$(SOURCE_DIR)/uio/uio.c \
+	$(SOURCE_DIR)/wait/wait.c \
+	$(SOURCE_DIR)/fnmatch/fnmatch.c \
+	$(SOURCE_DIR)/glob/glob.c \
+	$(SOURCE_DIR)/ftw/ftw.c \
+	$(SOURCE_DIR)/search/search.c
+
+JLIBC_ASM_X86_64  = $(SOURCE_DIR)/setjmp/setjmp_x86_64.S
+JLIBC_ASM_AA64    = $(SOURCE_DIR)/setjmp/setjmp_aarch64.S
+JLIBC_ASM_RISCV64 = $(SOURCE_DIR)/setjmp/setjmp_riscv64.S
 
 LIB_X86_64      = $(BUILD_DIR)/x86_64/libc.a
 LIB_AA64        = $(BUILD_DIR)/aarch64/libc.a
 LIB_RISCV64     = $(BUILD_DIR)/riscv64/libc.a
 
-LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS))
-LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS))
-LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS))
+LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS)) \
+                   $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_ASM_X86_64))
+LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS)) \
+                   $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_ASM_AA64))
+LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS)) \
+                   $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_ASM_RISCV64))
 
 # Changes to shared compiler settings must also rebuild existing objects.
 $(LIB_OBJS_X86_64) $(LIB_OBJS_AA64) $(LIB_OBJS_RISCV64): Makefile $(USER_SRC)/arch.mk
@@ -146,6 +168,10 @@ x86_64: $(LIB_X86_64)
 $(BUILD_DIR)/x86_64/%.o: $(SOURCE_DIR)/%.c
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(COMPILER_FLAGS_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(BUILD_DIR)/x86_64/%.o: $(SOURCE_DIR)/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_X86_64) -Wno-unused-command-line-argument -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 # Recreate the archive so removing a source also drops its stale member.
 $(LIB_X86_64): $(LIB_OBJS_X86_64) archive-x86_64
@@ -162,6 +188,10 @@ $(BUILD_DIR)/aarch64/%.o: $(SOURCE_DIR)/%.c
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(COMPILER_FLAGS_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
+$(BUILD_DIR)/aarch64/%.o: $(SOURCE_DIR)/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_AA64) -Wno-unused-command-line-argument -MMD -MP -MF $(basename $@).d -c $< -o $@
+
 $(LIB_AA64): $(LIB_OBJS_AA64) archive-aarch64
 	@mkdir -p $(dir $@)
 	@rm -f $@.tmp
@@ -176,6 +206,10 @@ $(BUILD_DIR)/riscv64/%.o: $(SOURCE_DIR)/%.c
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(COMPILER_FLAGS_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
+$(BUILD_DIR)/riscv64/%.o: $(SOURCE_DIR)/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(COMPILER_FLAGS_RISCV64) -Wno-unused-command-line-argument -MMD -MP -MF $(basename $@).d -c $< -o $@
+
 $(LIB_RISCV64): $(LIB_OBJS_RISCV64) archive-riscv64
 	@mkdir -p $(dir $@)
 	@rm -f $@.tmp
@@ -186,7 +220,9 @@ $(LIB_RISCV64): $(LIB_OBJS_RISCV64) archive-riscv64
 # HOST UNIT TEST RULES (ASan + UBSan)
 # ==============================================================================
 HOST_TEST_SRCS = $(JLIBC_SRCS)
+HOST_TEST_ASM  = $(SOURCE_DIR)/setjmp/setjmp_x86_64.S
 HOST_TEST_OBJS = $(patsubst $(SOURCE_DIR)/%.c,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_SRCS)) \
+                 $(patsubst $(SOURCE_DIR)/%.S,$(HOST_TEST_DIR)/%.o,$(HOST_TEST_ASM)) \
                  $(HOST_TEST_DIR)/test_runtime.o
 HOST_TEST_RUNNER_OBJ = $(HOST_TEST_DIR)/test_jlibc.o
 HOST_TEST_BIN        = $(HOST_TEST_DIR)/run_tests
@@ -199,6 +235,10 @@ test: $(HOST_TEST_BIN)
 $(HOST_TEST_DIR)/%.o: $(SOURCE_DIR)/%.c
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(HOST_LIB_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
+
+$(HOST_TEST_DIR)/%.o: $(SOURCE_DIR)/%.S
+	@mkdir -p $(dir $@)
+	@$(COMPILER) $(HOST_ASM_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(HOST_TEST_DIR)/test_runtime.o: $(TEST_DIR)/test_runtime.c
 	@mkdir -p $(dir $@)
