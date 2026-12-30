@@ -76,6 +76,6 @@ Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB
 1. Run `make check-abi` with a C11 host compiler. Both number tables run against a mock operation handler.
 2. Run `make check-foundation` for kernel diagnostics and hardware models. Run `make check-exec` for host parser and runtime tests. Run `make -C jLibC test` for the native library.
 3. Run `make check-architectures` with the [build prerequisites](../README.md#tools-by-target). The suite checks both compiled PE images and exercises Linux, pipes and the recovery console on each guest. x86-64 and AArch64 run the Windows probe and copy an ELF binary through it. RV64 checks rejection of the x86-64 probe. A dry run only verifies the build recipe.
-4. On a matching Linux host, run the Linux probe directly, for example `./build/user/x86_64/abi_probe.elf`. It should print `Linux ABI probe passed` and exit with status zero.
+4. On a matching Linux host, run the Linux probe directly, for example `./build/debug/user/x86_64/abi_probe.elf`. It should print `Linux ABI probe passed` and exit with status zero.
 
 Next, extend descriptor and path handling with openat and Linux flag conversion. Add differential tests for the same program on Linux and jOS before targeting a static C runtime.

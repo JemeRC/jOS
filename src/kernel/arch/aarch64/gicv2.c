@@ -133,7 +133,7 @@ void gicv2_init(UINT64 hhdm_offset) {
     dsb_isb();
 
     g_init_done = 1;
-    kprintf("[OK] GICv2 initialized (lines=%u, gicd_iidr=0x%08x, gicc_iidr=0x%08x, cpu_mask=0x%02x)\n",
+    boot_trace("[OK] GICv2 initialized (lines=%u, gicd_iidr=0x%08x, gicc_iidr=0x%08x, cpu_mask=0x%02x)\n",
             g_num_irqs, gicd_iidr, gicc_iidr, cpu_mask);
 }
 

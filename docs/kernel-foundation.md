@@ -2,7 +2,7 @@
 
 ## Inspect a boot
 
-Run `cat /dev/devices` and `cat /dev/kmsg` in the user shell. Use `exit` to enter the kernel recovery shell. There, `devices` prints the registry and `dmesg [debug|info|warn|error|fatal]` selects a minimum severity. The deliberate user-mode fault test normally produces a warning.
+Run `cat /dev/devices` and `cat /dev/kmsg` in the user shell. Use `exit` to enter the kernel recovery shell. There, `devices` prints the registry and `dmesg [debug|info|warn|error|fatal]` selects a minimum severity. The deliberate user-mode fault test in `DEBUG=1` produces a warning.
 
 [devfs](../src/kernel/fs/devfs.c) allocates a finite read-only snapshot on each lookup. File descriptors from separate opens have independent views. A duplicated descriptor shares its offset and view. Closing the final reference releases the allocation. Reopen to see new messages. These are diagnostic files specific to jOS, with no Linux streaming or polling semantics.
 
@@ -22,10 +22,10 @@ On panic, the [reporter](../src/kernel/lib/panic.c) prints the CPU, current task
 | --- | --- |
 | x86-64 BIOS and UEFI | PCI segment 0 through configuration ports, bus zero and configured bridges. Records multifunction IDs, class, interrupt line and raw BARs. PCIe functions are visible only through their conventional configuration space. Enumeration leaves bus settings intact. The VirtIO Block driver enables DMA only when binding a supported PCI device. |
 | AArch64 and RV64 direct boot | QEMU virt transport windows from a v17-compatible device tree, limited to identity-translated buses. A missing tree selects the fixed board layout. An invalid supplied tree skips MMIO. Only aligned slots of the expected size are probed. |
-| AArch64 UEFI | Skips the direct-boot MMIO layout. Firmware-based transport enumeration is pending. |
+| AArch64 UEFI | Probes only QEMU virt slots listed by the firmware device tree. Missing or invalid trees disable MMIO discovery. |
 | ACPI handoff | Checks RSDP and a mapped RSDT or XSDT within an ACPI memory descriptor. Logs the root entry count. No AML interpreter or child-table enumeration. |
 
-The [block API](../src/kernel/drivers/block/block.h) uses synchronous whole-block requests. Callers provide a starting block, count, buffer and its length in bytes. Zero-length, undersized and out-of-range requests fail before the backend callback. A missing write callback means read-only. The RAM backend `/dev/ram0` has 32 sectors of 512 bytes. The smoke test writes the last sector, checks its contents, rejects a request past the end and clears the storage.
+The [block API](../src/kernel/drivers/block/block.h) uses synchronous whole-block requests. Callers provide a starting block, count, buffer and its length in bytes. Zero-length, undersized and out-of-range requests fail before the backend callback. A missing write callback means read-only. The RAM backend `/dev/ram0` has 32 sectors of 512 bytes. The debug smoke test writes the last sector, checks its contents, rejects a request past the end and clears the storage.
 
 Alpha VI.1 builds a [VirtIO Block driver](storage.md) on this interface. The boot self-test writes only to the RAM device.
 

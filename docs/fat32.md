@@ -1,30 +1,36 @@
-# FAT32 in Alpha VI.3
+# FAT32 in Alpha VI.3.3
 
-The persistent filesystem lives on a separate VirtIO partition. The kernel
-still boots into tmpfs and installs its bundled programs there. Each boot
-starts with an empty `/mnt` directory. The [first-boot example](../README.md#alpha-vi3-storage-preview)
-shows both automatic and manual mounts.
+## Persistent system disk
 
-## Persistent home
+The [normal run targets](../README.md#alpha-vi33-system-preview) use a separate
+VirtIO disk as `/`. The boot image contains the bootloader and kernel.
+[The image tool](../tools/root_image.py) uses exclusive creation, checks
+existing disks and never formats them. If validation fails, the VM starts
+without that disk so the kernel can offer jShell in RAM.
 
-`make run-home` creates or reuses `jos-home.img`. All of the layout checks
-below apply. The GPT name must also be exactly `jOS Home`. An ordinary
-`jos-fat32.img` stays available for manual mounts. The image generator
-refuses to repurpose one as the other.
+The kernel requires exactly one dedicated GPT partition named `jOS Root`.
+A new image contains only an empty `JOS.NEW` file. The installer creates
+the directories and programs, flushes them, removes the marker and syncs
+again. A marker alongside other files indicates a partial setup. The kernel
+leaves those files in place and enters recovery. With no marker, the kernel
+tries the existing `/sbin/init`. A missing init or shell leads to jShell.
 
-A unique matching partition mounts during VFS initialization, read-only
-if the device lacks write support. The shell still starts at `/` and
-defaults `HOME` to `/home` when mounted. Use `cd` or `cd ~` to get there.
-An inherited `HOME` is preserved. If the disk is absent, ambiguous, damaged
-or has a degraded GPT, boot continues using RAM. Check `df` before saving.
-An explicit `umount /home` exposes the empty RAM directory underneath.
-The shell keeps its current environment until changed or restarted.
+A healthy installed system also works on a read-only disk. The shell
+starts at `/` and `cd` takes it to `/home`. `/tmp` and `/dev` are separate
+RAM and device mounts. The root cannot be unmounted. Use `df` to check
+the volume and access mode, then `sync` before closing QEMU.
+
+Each architecture and build profile gets a separate default image. Use a
+fresh `ROOT_IMAGE` when switching to an incompatible CPU or testing new
+user binaries. Stop QEMU before moving or backing up an image. The test
+suite still exercises the older automatic `jOS Home` mount in a RAM-based
+debug guest.
 
 ## Commands
 
 | Command | Behavior |
 | --- | --- |
-| `mount /dev/vda1 /mnt` | Mount a FAT32 partition on an empty tmpfs directory. |
+| `mount /dev/vda1 /mnt` | Mount an additional FAT32 partition on an empty directory. Use the actual device name, which may be `/dev/vdb1`. |
 | `mount -r /dev/vda1 /mnt` | Request a read-only mount even on a writable test disk. |
 | `df` or `mount` | List FAT32 partitions, mount paths, access modes and free and total data space in KiB. |
 | `sync` | Wait for writes and update the free-cluster hints in valid FSInfo sectors. |
@@ -39,14 +45,12 @@ still enforces the CPU and ABI requirements.
 
 ## Test media and durability
 
-`make run-fat32` creates `jos-fat32.img` exclusively on the first run. Before
-reuse, the generator checks the file type, size, GPT region, boot sectors and
-FAT mirrors. The image is outside `build/` and survives `make clean`. Stop
-QEMU before copying the file or moving it aside to start fresh. Use one VM
-at a time. This preview has no user isolation for mount operations. Use only
-disposable images.
+Before reuse, the generator checks the file type, size, GPT region, boot
+sectors and FAT mirrors. The image is outside `build/` and survives
+`make clean`. Use one VM at a time. This preview has no user isolation
+for mount operations. Keep backups and use only disposable images.
 
-Only the test image's partition has a writable filesystem handle. It requires
+Writable FAT32 mounts require the dedicated jOS disk layout with
 both GPT copies, a single unflagged entry with the dedicated type in slot 1,
 75,776 disk sectors, an extent of sectors 2,048 through 73,727 and a writable
 backend with flush. The raw partition node remains read-only. Other supported
@@ -96,11 +100,12 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 
 ## Verification
 
-`make check-fat32` runs two host processes against one temporary image. The
+`make check-fat32` runs host processes against temporary images. The
 test uses the actual VirtIO split queue with a modeled controller, the GPT
 reader, block views, VFS and FAT32 driver. A separate Python reader compares
 data, directory entries, cluster ownership, mirrored FATs, FSInfo and disk
-boundaries. The suite also checks eviction, write-through, repeated reads,
+boundaries. The suite checks the first installation and read-only reboot, RAM overlays,
+eviction, write-through, repeated reads,
 long names crossing fragmented directory clusters, malformed checksums,
 alias collisions and boot selection with multiple or damaged disks.
 Negative tests include a failed second FAT write, a degraded GPT,
@@ -113,6 +118,8 @@ and reruns the saved program. The harness compares the executable with the
 built ELF and checks the whole image for changes during the read-only run.
 The second pair tests automatic home mounting, shell expansion and reading a
 long file name after a restart with the disk write-protected.
-`make check-architectures` includes this suite.
+`make check-system` boots normal guests, verifies every installed ELF against
+the build, checks persistence and a read-only restart, and tests recovery
+with a missing shell or init. `make check` includes both suites.
 
 [Microsoft FAT on-disk format](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)

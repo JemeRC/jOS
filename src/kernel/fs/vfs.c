@@ -33,6 +33,7 @@ typedef struct {
 static Mutex    g_vfs_lock;
 static VfsMount g_mounts[VFS_MAX_MOUNTS];
 static int      g_vfs_ready = 0;
+static int      g_fat_root;
 
 
 // ==============================================================================
@@ -79,8 +80,9 @@ void vfs_init(void) {
         g_mounts[i].root     = 0;
         g_mounts[i].device[0] = 0;
     }
+    g_fat_root = 0;
     g_vfs_ready = 1;
-    kprintf("[OK] VFS initialized (max_mounts=%u, path_max=%u, name_max=%u)\n",
+    boot_trace("[OK] VFS initialized (max_mounts=%u, path_max=%u, name_max=%u)\n",
             VFS_MAX_MOUNTS, VFS_PATH_MAX, VFS_NAME_MAX);
 }
 
@@ -237,12 +239,24 @@ static int path_split_parent(const char* norm, char* parent_out,
     return VFS_OK;
 }
 
+// Mount points in a FAT root inherit its ASCII case folding. A different
+// spelling of /tmp or /dev must never expose the directory underneath.
+static char mount_char(char c) {
+    return g_fat_root && c >= 'A' && c <= 'Z' ? (char)(c + 'a' - 'A') : c;
+}
+
+static int same_mount(const VfsMount* m, const char* path) {
+    for (UINT64 i = 0; i < m->path_len; ++i)
+        if (mount_char(path[i]) != mount_char(m->path[i])) return 0;
+    return !path[m->path_len];
+}
+
 static int mount_matches(const VfsMount* m, const char* norm) {
     if (m->path_len == 1ULL && m->path[0] == '/') {
         return (norm[0] == '/');
     }
     for (UINT64 i = 0ULL; i < m->path_len; i++) {
-        if (norm[i] != m->path[i]) return 0;
+        if (mount_char(norm[i]) != mount_char(m->path[i])) return 0;
     }
     return (norm[m->path_len] == '\0' || norm[m->path_len] == '/');
 }
@@ -344,7 +358,7 @@ int vfs_mount(const char* path, VfsNode* root) {
     mutex_lock(&g_vfs_lock);
 
     for (UINT32 i = 0U; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].used && vfs_str_eq(g_mounts[i].path, norm)) {
+        if (g_mounts[i].used && same_mount(&g_mounts[i],norm)) {
             mutex_unlock(&g_vfs_lock);
             return VFS_ERR_EXIST;
         }
@@ -365,8 +379,33 @@ int vfs_mount(const char* path, VfsNode* root) {
     return VFS_ERR_NOMEM;
 }
 
-// Mount only a partition, once, on an empty directory in the root tmpfs.
-// No mount may shadow another mount, a live CWD or an existing file.
+// Called only by the boot task before the first mount is published.
+// Never guess a root from its device number or from a FAT signature.
+int vfs_mount_root(void) {
+    const char* name;
+    int rc = block_root(&name);
+    if (rc <= 0) return rc;
+    VfsNode* part = block_volume(name);
+    if (!part) return VFS_ERR_NOENT;
+    VfsNode* root = 0;
+    rc = fat32_mount(part,0,&root);
+    if (rc) return rc;
+    mutex_lock(&g_vfs_lock);
+    VfsMount* m = &g_mounts[0];
+    if (m->used) {
+        mutex_unlock(&g_vfs_lock);
+        vfs_node_unref(root);
+        return VFS_ERR_BUSY;
+    }
+    vfs_str_copy(m->path,sizeof(m->path),"/");
+    vfs_str_copy(m->device,sizeof(m->device),name);
+    m->root = root;
+    m->path_len = 1;
+    m->used = g_fat_root = 1;
+    mutex_unlock(&g_vfs_lock);
+    return 1;
+}
+
 int vfs_mount_home(void) {
     const char* name;
     int rc = block_home(&name);
@@ -396,7 +435,7 @@ int vfs_mount_fat(const char* device, const char* path, int read_only) {
     VfsMount* free_slot = 0;
     const char* tail;
     const VfsMount* parent = find_mount_locked(norm,&tail);
-    if (!parent || parent->path_len != 1 || !*tail || task_cwd_under(norm,0))
+    if (!parent || parent->path_len != 1 || !*tail || task_cwd_under(norm,g_fat_root ? 1 : 0))
         rc = VFS_ERR_BUSY;
     for (UINT32 i = 0; i < VFS_MAX_MOUNTS; i++) {
         VfsMount* m = &g_mounts[i];
@@ -436,9 +475,9 @@ int vfs_umount(const char* path) {
     rc = VFS_ERR_INVAL;
     for (UINT32 i = 0; i < VFS_MAX_MOUNTS; ++i) {
         VfsMount* m = &g_mounts[i];
-        if (!m->used || !vfs_str_eq(m->path,norm)) continue;
-        if (!m->device[0]) rc = VFS_ERR_ACCESS;
-        else if (task_cwd_under(norm,0) || fat32_busy(m->root)) rc = VFS_ERR_BUSY;
+        if (!m->used || !same_mount(m,norm)) continue;
+        if (m->path_len == 1 || !m->device[0]) rc = VFS_ERR_ACCESS;
+        else if (task_cwd_under(norm,g_fat_root ? 1 : 0) || fat32_busy(m->root)) rc = VFS_ERR_BUSY;
         else {
             // A failed device is detached too. Report the failed sync.
             rc = fat32_sync(m->root);
@@ -929,7 +968,7 @@ int vfs_unlink(const char* path) {
 
     const char* rel;
     const VfsMount* m = find_mount_locked(norm,&rel);
-    int busy = m && m->device[0] ? task_cwd_under(norm,m->path_len) : task_cwd_in_use(norm);
+    int busy = m && m->device[0] ? task_cwd_under(norm,g_fat_root ? 1 : m->path_len) : task_cwd_in_use(norm);
     if (busy) {
         mutex_unlock(&g_vfs_lock);
         return VFS_ERR_BUSY;
@@ -937,7 +976,7 @@ int vfs_unlink(const char* path) {
 
     // Refuse removing an active mount point directly.
     for (UINT32 i = 0U; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].used && vfs_str_eq(g_mounts[i].path, norm)) {
+        if (g_mounts[i].used && same_mount(&g_mounts[i],norm)) {
             mutex_unlock(&g_vfs_lock);
             return VFS_ERR_BUSY;
         }

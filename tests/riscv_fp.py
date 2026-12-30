@@ -22,7 +22,7 @@ def main(build, maximum):
     profiles = ["soft", "single", "hard"]
     for mode in profiles[:profiles.index(maximum) + 1]:
         root = build if mode == maximum else build / mode
-        for program in ("hello", "echo", "ls", "cat", "sleep", "sh", "abi_probe"):
+        for program in ("hello", "init", "echo", "ls", "cat", "sleep", "sh", "abi_probe"):
             check(root / "user" / "riscv64" / (program + ".elf"), mode)
         print(f"RV64 {mode} user ABI passed")
 

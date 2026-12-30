@@ -36,8 +36,10 @@ static int acpi_discover(const BootInfo* boot) {
 }
 
 void drivers_init(const BootInfo* boot) {
-    if (!ramdisk_init()) PANIC("RAM block smoke test failed");
+    if (!ramdisk_init()) PANIC("Cannot initialize RAM block device");
+#if JOS_DEBUG
     klog_info("block", "RAM block smoke test passed");
+#endif
     if (boot->RsdpAddress && !acpi_discover(boot))
         klog_warn("acpi", "Missing or unsupported root table");
     platform_discover(boot);

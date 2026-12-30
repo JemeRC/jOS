@@ -16,8 +16,11 @@ typedef struct {
 
 static View views[1 + 4*(1+PARTITION_LIMIT)];
 static UINT32 count;
-static const char* home;
-static int ambiguous_home;
+typedef struct {
+    const char* name;
+    int ambiguous;
+} BootVolume;
+static BootVolume home, root;
 static Mutex storage_lock;
 
 static long transfer(VfsNode* node, UINT64 offset, void* dst, const void* src, UINT64 len) {
@@ -85,8 +88,7 @@ static void publish(const char* name, const BlockDevice* b, UINT64 first, UINT64
 
 void block_nodes_init(void) {
     count = 0;
-    home = 0;
-    ambiguous_home = 0;
+    home = root = (BootVolume){0};
     mutex_init(&storage_lock);
     unsigned letter = 0;
     for (UINT32 i = 0; i < device_count(); i++) {
@@ -115,9 +117,10 @@ void block_nodes_init(void) {
             UINT32 index = count;
             publish(name, b, part->first, part->count, part->scratch,
                     part->scratch ? RAW_ONLY : part->fat_test ? FAT_TEST : PARTITION_RO);
-            if (part->home && index < count) {
-                if (home) ambiguous_home = 1;
-                home = views[index].name;
+            if ((part->home || part->root) && index < count) {
+                BootVolume* volume = part->root ? &root : &home;
+                if (volume->name) volume->ambiguous = 1;
+                volume->name = views[index].name;
             }
             klog_info("disk", "%s: start=%llu sectors=%llu %s", name, part->first,
                       part->count, part->scratch && b->write ? "scratch-rw" :
@@ -126,11 +129,14 @@ void block_nodes_init(void) {
     }
 }
 
-int block_home(const char** name) {
-    if (ambiguous_home) return VFS_ERR_BUSY;
-    *name = home;
-    return home != 0;
+static int boot_volume(BootVolume volume, const char** name) {
+    if (volume.ambiguous) return VFS_ERR_BUSY;
+    *name = volume.name;
+    return volume.name != 0;
 }
+
+int block_home(const char** name) { return boot_volume(home,name); }
+int block_root(const char** name) { return boot_volume(root,name); }
 
 UINT32 block_node_count(void) { return count; }
 

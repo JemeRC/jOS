@@ -53,7 +53,7 @@ static void task_trampoline_entry(void) {
 }
 
 static void task_reap_dead_locked(void) {
-    for (UINT32 i = 2U; i < SCHED_MAX_TASKS; i++) {
+    for (UINT32 i = 1U; i < SCHED_MAX_TASKS; i++) {
         Task* t = &g_tasks[i];
         if (t->used && t->detached && t->state == TASK_DEAD &&
             t->joiner_count == 0U && t->join_waiters.head == 0 && t != g_current) {
@@ -487,12 +487,12 @@ void sched_init(void) {
     task_fpu_init_state(&boot->fpu);
     g_current          = boot;
 
-    // Slot 1 is the dedicated idle thread (never picked if another task is READY).
-    int idle_tid = task_alloc_slot_locked("idle", idle_entry, 0, 8192ULL, 1U);
-    if (idle_tid != 1) {
+    // Slot 1 stays reserved for init even if debug tasks run before it.
+    int idle_tid = task_alloc_slot_locked("idle", idle_entry, 0, 8192ULL, SCHED_MAX_TASKS-1U);
+    if (idle_tid != (int)SCHED_MAX_TASKS-1) {
         PANIC("SCHED: failed to create idle task");
     }
-    g_idle_task = &g_tasks[1];
+    g_idle_task = &g_tasks[idle_tid];
 
     g_preempt_enabled = 0;
     g_need_resched    = 0;
@@ -500,7 +500,7 @@ void sched_init(void) {
     g_sched_ready     = 1;
 
     arch_irq_restore(flags);
-    kprintf("[OK] Scheduler initialized (max_tasks=%u, default_stack=%llu KiB, quantum=%u ticks)\n",
+    boot_trace("[OK] Scheduler initialized (max_tasks=%u, default_stack=%llu KiB, quantum=%u ticks)\n",
             SCHED_MAX_TASKS,
             (unsigned long long)(SCHED_DEFAULT_STACK_SIZE / 1024ULL),
             g_quantum_ticks);
@@ -552,8 +552,16 @@ int task_create_user(const char* name, UINT64 as_root_phys,
 
     UINT64 flags = arch_irq_save();
     task_reap_dead_locked();
-    int tid = task_alloc_slot_locked(name, user_task_trampoline, 0,
-                                     kstack_size, SCHED_MAX_TASKS);
+    unsigned slot = SCHED_MAX_TASKS;
+    if (spawn_flags & TASK_SPAWN_INIT) {
+        if (spawn_flags != TASK_SPAWN_INIT || g_current != &g_tasks[0] ||
+            g_tasks[1].id != 1 || abi != ABI_JOS) {
+            arch_irq_restore(flags);
+            return -1;
+        }
+        slot = 1;
+    }
+    int tid = task_alloc_slot_locked(name, user_task_trampoline, 0, kstack_size, slot);
     if (tid < 0) {
         arch_irq_restore(flags);
         return -1;
@@ -656,7 +664,7 @@ void task_exit(void) {
 // that /mnt/a and /mnt/abc remain independent. FAT short names fold ASCII.
 static int cwd_matches(const char* cwd, const char* path, UINT64 mount_len) {
     for (UINT64 i = 0; *path; ++i, ++path, ++cwd) {
-        int fold_case = mount_len && i > mount_len;
+        int fold_case = mount_len && (mount_len == 1 || i > mount_len);
         char a = *cwd, b = *path;
         if (fold_case && a >= 'a' && a <= 'z') a -= 'a'-'A';
         if (fold_case && b >= 'a' && b <= 'z') b -= 'a'-'A';
@@ -760,9 +768,10 @@ int task_interrupt_child(int tid) {
 
 int task_interrupt_foreground(void) {
     UINT64 flags = arch_irq_save();
-    // The boot task waits for the login shell. Ctrl+C at a prompt belongs
+    // Boot waits for init, which waits for the shell. Ctrl+C at a prompt belongs
     // to the line editor. Otherwise interrupt the innermost waited command.
-    Task* shell = g_tasks[0].waiting_child;
+    Task* init = g_tasks[0].waiting_child;
+    Task* shell = init == &g_tasks[1] ? init->waiting_child : 0;
     Task* t = shell && shell->as_root_phys ? shell->waiting_child : 0;
     while (t && t->waiting_child && !t->pipeline) t = t->waiting_child;
     if (t && t->pipeline && !t->background) {
@@ -787,10 +796,10 @@ void task_check_interrupt(void) {
 }
 
 int task_join_code(int tid, int* out_code) {
-    if (!g_sched_ready || tid < 2) return 0;
+    if (!g_sched_ready || tid < 1 || (tid == 1 && g_current != &g_tasks[0])) return 0;
     UINT64 flags = arch_irq_save();
     Task* t = &g_tasks[(UINT32)tid % SCHED_MAX_TASKS];
-    if (!t->used || t->id != (UINT32)tid || t == g_current || t->detached ||
+    if (!t->used || t == g_idle_task || t->id != (UINT32)tid || t == g_current || t->detached ||
         (g_current->as_root_phys && t->parent_id != g_current->id)) {
         arch_irq_restore(flags);
         return 0;

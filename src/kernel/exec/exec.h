@@ -46,6 +46,7 @@ int exec_load_memory(const UINT8* data, UINT64 size, UINT32 flags, ExecImage* ou
 // Convenience helper: loads 'path' from VFS and spawns it as a user task.
 // On success returns EXEC_OK and writes the new TID to *out_tid (if non-NULL).
 int exec_spawn(const char* path, const char* name, int* out_tid);
+int exec_spawn_init(int* tid);
 
 // Loads 'path' from VFS, writes argc/argv onto the new process's user stack
 // via HHDM (16-byte aligned), and spawns it. Returns EXEC_OK on success.

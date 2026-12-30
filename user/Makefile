@@ -2,7 +2,7 @@
 # Included by the kernel build, also usable via make -C user.
 ifeq ($(origin USER_SRC),undefined)
 USER_SRC := .
-OUT_DIR  := ../build/user
+OUT_DIR  := ../build/$(if $(filter 1,$(DEBUG)),debug/)user
 CC       := clang
 LD       := ld.lld
 USER_CC  := $(CC)
@@ -34,12 +34,15 @@ JLIBC_DEPS := $(wildcard $(JLIBC_DIR)/Makefile \
 USER_JLIBC_FLAGS    := -ffunction-sections -fdata-sections
 USER_LDFLAGS_COMMON := --gc-sections
 
-PROGS := hello echo ls cat sleep sh
+PROGS := init echo ls cat sleep sh
+ifeq ($(DEBUG),1)
+PROGS += hello
+endif
 SH_MODULES := editor parser builtins pipeline
 
 USER_ARCHES := x86_64 aarch64 riscv64
 USER_LDFLAGS_riscv64 = --no-relax
-user_elfs = $(OUT_DIR)/$(1)/abi_probe.elf $(call native_elfs,$(1))
+user_elfs = $(if $(filter 1,$(DEBUG)),$(OUT_DIR)/$(1)/abi_probe.elf) $(call native_elfs,$(1))
 native_elfs = $(addprefix $(OUT_DIR)/$(1)/,$(addsuffix .elf,$(PROGS)))
 
 .PHONY: user-programs
@@ -88,7 +91,8 @@ win_machine_x86_64 = x64
 win_machine_aarch64 = arm64
 win_flags_x86_64 = -mno-sse -mno-mmx
 win_flags_aarch64 = -mgeneral-regs-only -ffixed-x18
-win_inputs = $(OUT_DIR)/$(if $(filter riscv64,$(1)),x86_64,$(1))/probe.exe $(if $(filter-out riscv64,$(1)),$(OUT_DIR)/$(1)/winrt.elf)
+win_inputs = $(if $(filter 1,$(DEBUG)),$(OUT_DIR)/$(if $(filter riscv64,$(1)),x86_64,$(1))/probe.exe) \
+             $(if $(filter-out riscv64,$(1)),$(OUT_DIR)/$(1)/winrt.elf)
 
 # One Windows runtime is shared by all profiles, including CPUs without FP.
 $(OUT_DIR)/aarch64/windows/runtime.o $(OUT_DIR)/x86_64/windows/runtime.o: $(USER_SRC)/Makefile

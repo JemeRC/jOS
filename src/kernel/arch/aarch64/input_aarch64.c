@@ -90,6 +90,6 @@ int arch_input_init(UINT64 hhdm_offset) {
 
     arch_irq_restore(flags);
 
-    kprintf("[OK] AArch64 PL011 RX armed (intid=%u)\n", PL011_INTID);
+    boot_trace("[OK] AArch64 PL011 RX armed (intid=%u)\n", PL011_INTID);
     return 1;
 }

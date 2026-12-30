@@ -9,10 +9,29 @@
 #include <drivers/block/partition.h>
 #include <fs/block_nodes.h>
 #include <fs/tmpfs.h>
+#include <fs/system.h>
+#include <fs/devfs.h>
 #include <lib/klog.h>
 #include <lib/kprintf.h>
 #include <lib/panic.h>
 #include <mm/kheap.h>
+
+// The host model exercises the real boot installer with small binary fixtures.
+const UINT8 g_user_fp_max = 0;
+static const UINT8 program[] = "jOS ELF";
+#define BIN(name) const UserImage g_##name##_images[] = {{program,program+sizeof(program)-1}}
+BIN(init);
+BIN(echo);
+BIN(ls);
+BIN(cat);
+BIN(sleep);
+BIN(sh);
+#undef BIN
+
+VfsNode* devfs_create_root(void) {
+    block_nodes_init();
+    return tmpfs_create_root();
+}
 
 static StorageModel sim;
 static VirtioDisk disk;
@@ -298,9 +317,54 @@ static void read_only(void) {
     assert(!vfs_sync());
 }
 
+static void root_test(const char* path, const char* mode, int ro) {
+    VfsStat st;
+    VfsFile* f;
+    SysFsInfo info;
+    if (!strcmp(mode,"root-degraded")) sim.image[1024] ^= 1;
+    if (!strcmp(mode,"root-ambiguous")) disks = 2;
+    if (!strcmp(mode,"root-invalid")) sim.image[2048*512+13] = 3;
+    if (!strcmp(mode,"root-partial")) {
+        UINT8* entry = sim.image+(2048+32+1120)*512+32;
+        memcpy(entry,"KEEP    TXT",11);
+        entry[11] = 32;
+    }
+    int ready = system_mount();
+    if (strcmp(mode,"root-write") && strcmp(mode,"root-read") && strcmp(mode,"root-reuse")) {
+        assert(!ready && !sim.writes);
+        if (!strcmp(mode,"root-partial")) {
+            assert(!vfs_stat("/keep.txt",&st) && !vfs_stat("/JOS.NEW",&st));
+        } else if (strcmp(mode,"root-fresh-ro")) {
+            assert(!vfs_fsinfo(0,&info) && !vfs_stat("/dev",&st));
+        }
+        return;
+    }
+    assert(ready && vfs_fsinfo(0,&info) == 1 && !strcmp(info.path,"/"));
+    assert(info.read_only == (unsigned)ro);
+    assert(vfs_stat("/JOS.NEW",&st) == VFS_ERR_NOENT);
+    assert(!vfs_stat("/sbin/init",&st) && st.size == sizeof(program)-1);
+    assert(vfs_umount("/") == VFS_ERR_ACCESS);
+    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_BUSY);
+    assert(vfs_unlink("/DeV") == VFS_ERR_BUSY);
+    assert(vfs_stat("/tmp/test",&st) == VFS_ERR_NOENT);
+    assert(!vfs_open("/TMP/test",CREATE,&f));
+    vfs_close(f);
+    assert(!vfs_stat("/tmp/test",&st));
+    if (!strcmp(mode,"root-write")) {
+        assert(!vfs_open("/home/note",CREATE,&f));
+        assert(vfs_write(f,message,sizeof(message)-1) == sizeof(message)-1);
+        vfs_close(f);
+    }
+    assert(!vfs_stat("/HOME/NOTE",&st) && st.size == sizeof(message)-1);
+    assert(!vfs_sync());
+    if (!strcmp(mode,"root-write")) save_image(path);
+    else assert(!sim.writes);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 3);
-    int ro = !strcmp(argv[2],"read") || !strcmp(argv[2],"home-read");
+    int ro = !strcmp(argv[2],"read") || !strcmp(argv[2],"home-read") ||
+             !strcmp(argv[2],"root-read") || !strcmp(argv[2],"root-fresh-ro");
     load_model(&sim,argv[1]);
     sim.phys = 0x123450000ULL;
     sim.dma = pages;
@@ -308,8 +372,12 @@ int main(int argc, char** argv) {
     VirtioPort port = {&sim,model_get,model_put,0};
     assert(!virtio_start(&disk,port,pages,sim.phys));
     device = (Device){.bus = BUS_PCI, .name = "virtio-blk", .virtio_type = 2, .block = &disk.block};
-    vfs_init();
     strcpy(current.cwd,"/");
+    if (!strncmp(argv[2],"root-",5)) {
+        root_test(argv[1],argv[2],ro);
+        return 0;
+    }
+    vfs_init();
     assert(!vfs_mount("/",tmpfs_create_root()) && !vfs_mkdir("/mnt"));
     assert(!vfs_mkdir("/other"));
     if (!strcmp(argv[2],"home-degraded")) sim.image[1024] ^= 1;

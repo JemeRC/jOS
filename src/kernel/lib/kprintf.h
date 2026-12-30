@@ -35,4 +35,11 @@ void kvprintf(const char* fmt, va_list ap);
 __attribute__((format(printf, 1, 2)))
 void kprintf(const char* fmt, ...);
 
+// Keep format checking for optional initialization diagnostics.
+#if JOS_DEBUG
+#define boot_trace(...) kprintf(__VA_ARGS__)
+#else
+#define boot_trace(...) do { if (0) kprintf(__VA_ARGS__); } while (0)
+#endif
+
 #endif

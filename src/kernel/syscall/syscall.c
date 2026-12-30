@@ -669,7 +669,7 @@ static long sys_wait(int pid, UINT64 out_code_user, UINT64 flags, int from_user)
 void syscall_init(UINT64 hhdm_offset) {
     g_hhdm_offset = hhdm_offset;
     g_sys_ready   = 1;
-    kprintf("[OK] Syscall dispatcher initialized (count=%u, fd_limit=%u)\n",
+    boot_trace("[OK] Syscall dispatcher initialized (count=%u, fd_limit=%u)\n",
             SYS_COUNT, TASK_MAX_FDS);
 }
 

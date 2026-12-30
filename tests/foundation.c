@@ -163,6 +163,9 @@ static void discovery(void) {
     assert(strstr(text, "mmio 0x1000") && strstr(text, "driver=failed"));
     board_test(&virt_arm64, 4);
     board_test(&virt_rv64, 8);
+}
+
+static void device_limit(void) {
     Device extra = { .name = "fixture", .bus = BUS_PLATFORM };
     for (unsigned i = device_count(); i < DEVICE_MAX; i++) {
         extra.address = i;
@@ -226,6 +229,20 @@ static void fdt(void) {
     for (size_t i = 0; i < n; i++) assert(!fdt_virtio(p, i, &list));
     assert(fdt_virtio(p, n, &list) && list.count == 1);
     assert(list.ranges[0].addr == 0xa000000 && list.ranges[0].length == 512);
+    // With UEFI, map only transports named by the DTB. Use the first
+    // simulated page for the device and the second for the firmware blob.
+    _Alignas(4096) UINT32 model[2048] = {0x74726976,2,2,0};
+    memcpy(model+1024,p,n);
+    board_offset = (UINT64)model - virt_arm64.base;
+    BootInfo boot = { .RuntimeServices = 1, .HhdmOffset = board_offset,
+                      .DtbAddress = virt_arm64.base + 4096 };
+    mappings = 1;
+    mapped[0] = (UINT64)(model+1024);
+    UINT32 before = device_count();
+    virt_discover(&boot,&virt_arm64);
+    assert(mappings == 2 && mapped[1] == (UINT64)model);
+    assert(device_count() == before+1 && device_at(before)->address == virt_arm64.base);
+
     memcpy(p+132, "fail", 5);
     assert(fdt_virtio(p, n, &list) && !list.count);
     be(p+104, ~0U);
@@ -242,6 +259,7 @@ int main(void) {
     discovery();
     acpi();
     fdt();
+    device_limit();
     puts("Kernel foundation tests passed");
     return 0;
 }

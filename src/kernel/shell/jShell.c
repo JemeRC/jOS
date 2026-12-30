@@ -61,6 +61,7 @@ static UINT32 tokenize(char* line, char* argv[], UINT32 max_args) {
     return argc;
 }
 
+#if JOS_DEBUG
 static void demo_worker(void* arg) {
     UINT64 id = (UINT64)(unsigned long)arg;
     for (int step = 1; step <= 3; step++) {
@@ -71,6 +72,8 @@ static void demo_worker(void* arg) {
                 (unsigned long long)time_get_ms());
     }
 }
+
+#endif
 
 static void cmd_help(void) {
     kprintf("jOS jShell commands:\n");
@@ -91,9 +94,11 @@ static void cmd_help(void) {
     kprintf("  ps            List active kernel tasks and switch counts\n");
     kprintf("  reap          Reclaim stacks of DEAD tasks\n");
     kprintf("  sleep <ms>    Sleep the shell task for <ms> milliseconds\n");
-    kprintf("  spawn [n]     Launch n (1..8) background demo tasks\n");
     kprintf("  input         Show input ring-buffer drop counter\n");
+#if JOS_DEBUG
+    kprintf("  spawn [n]     Launch n (1..8) background demo tasks\n");
     kprintf("  panic [msg]   Trigger a deliberate kernel panic\n");
+#endif
 }
 
 // The recovery shell needs to flush and detach volumes even when the user
@@ -185,6 +190,11 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
         UINT64 t0 = time_get_ms();
         task_sleep_ms(ms);
         kprintf("slept %llu ms\n", (unsigned long long)(time_get_ms() - t0));
+    } else if (strcmp(cmd, "input") == 0) {
+        kprintf("input_buf=%u B | dropped=%llu\n",
+                INPUT_BUF_SIZE,
+                (unsigned long long)input_get_dropped());
+#if JOS_DEBUG
     } else if (strcmp(cmd, "spawn") == 0) {
         UINT64 count = 2ULL;
         if (argc >= 2U) {
@@ -202,12 +212,9 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
             }
             kprintf("spawned worker %llu (tid=%d)\n", (unsigned long long)i, tid);
         }
-    } else if (strcmp(cmd, "input") == 0) {
-        kprintf("input_buf=%u B | dropped=%llu\n",
-                INPUT_BUF_SIZE,
-                (unsigned long long)input_get_dropped());
     } else if (strcmp(cmd, "panic") == 0) {
         PANIC("%s", (argc >= 2U) ? argv[1] : "manual panic from jShell");
+#endif
     } else {
         kprintf("Unknown command: '%s' (type 'help')\n", cmd);
     }

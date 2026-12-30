@@ -3,38 +3,19 @@ import argparse
 import struct
 import subprocess
 import tempfile
-import uuid
-import zlib
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from root_image import gpt_image
 
 SECTOR = 512
 SECTORS = 4096
 START = 2048
 OFFSET = START * SECTOR
 SCRATCH_TYPE = bytes.fromhex("4a4f5354455354418053435241544348")
-DISK_ID = uuid.UUID("bb245313-3884-45e2-ab8c-498f9fdc5944").bytes_le
-PART_ID = uuid.UUID("f59fb947-2bc0-443a-b11a-eb99253bee70").bytes_le
 MARKER = b"jOS sector one\n"
 REPLACEMENT = b"jOS saved data\n"
-
-
-def gpt_image(sectors, type_id, start, last, name):
-    disk = bytearray(sectors * SECTOR)
-    struct.pack_into("<B3sB3sII", disk, 446, 0, b"\x00\x02\x00", 0xee,
-                     b"\xff\xff\xff", 1, sectors - 1)
-    disk[510:512] = b"\x55\xaa"
-    entries = bytearray(128 * 128)
-    struct.pack_into("<16s16sQQQ72s", entries, 0, type_id, PART_ID,
-                     start, last, 0, name.encode("utf-16le"))
-    for current, other, table in [(1, sectors - 1, 2), (sectors - 1, 1, sectors - 33)]:
-        header = bytearray(92)
-        struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 0x10000,
-                         92, 0, 0, current, other, 34, sectors - 34, DISK_ID,
-                         table, 128, 128, zlib.crc32(entries))
-        struct.pack_into("<I", header, 16, zlib.crc32(header))
-        disk[current * SECTOR:current * SECTOR + len(header)] = header
-        disk[table * SECTOR:table * SECTOR + len(entries)] = entries
-    return disk
 
 
 def image():

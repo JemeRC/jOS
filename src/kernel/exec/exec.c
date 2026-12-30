@@ -45,7 +45,7 @@ static int write_user_stack_bytes(UINT64 as_root, UINT64 user_va,
 void exec_init(UINT64 hhdm_offset) {
     g_hhdm_offset = hhdm_offset;
     g_exec_ready   = 1;
-    kprintf("[OK] Executable loader initialized (emachine=%u, stack=%llu KiB @ 0x%llx)\n",
+    boot_trace("[OK] Executable loader initialized (emachine=%u, stack=%llu KiB @ 0x%llx)\n",
             ARCH_ELF_MACHINE,
             (unsigned long long)((EXEC_USER_STACK_PAGES * PAGE_SIZE) / 1024ULL),
             (unsigned long long)EXEC_USER_STACK_TOP);
@@ -204,6 +204,11 @@ int exec_spawn_argv(const char* path, const char* name,
         *out_tid = tid;
     }
     return EXEC_OK;
+}
+
+int exec_spawn_init(int* tid) {
+    const char* argv[] = { "/sbin/init" };
+    return exec_spawn_argv(argv[0], "init", 1, argv, TASK_SPAWN_INIT, tid);
 }
 
 int exec_spawn(const char* path, const char* name, int* out_tid) {

@@ -92,7 +92,7 @@ static int x64_com1_rx_init(void) {
     outb(COM1_PORT + 1U, 0x01U); // ERBFI: enable Received Data Available IRQ
     arch_irq_restore(flags);
 
-    kprintf("[OK] x86_64 COM1 RX armed (irq=4, vec=%u)\n", X64_IRQ4_VECTOR);
+    boot_trace("[OK] x86_64 COM1 RX armed (irq=4, vec=%u)\n", X64_IRQ4_VECTOR);
     return 1;
 }
 
@@ -263,7 +263,7 @@ static int x64_ps2_init(void) {
     pic_unmask_master_irq(X64_IRQ1_LINE);
     arch_irq_restore(flags);
 
-    kprintf("[OK] x86_64 PS/2 keyboard armed (irq=1, vec=%u)\n", X64_IRQ1_VECTOR);
+    boot_trace("[OK] x86_64 PS/2 keyboard armed (irq=1, vec=%u)\n", X64_IRQ1_VECTOR);
     return 1;
 
 timeout:

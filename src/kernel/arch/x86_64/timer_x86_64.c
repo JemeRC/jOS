@@ -98,7 +98,7 @@ int time_arch_init(UINT64 hhdm_offset, UINT32 tick_hz) {
     outb(PIT_CH0_DATA, (UINT8)(divisor & 0xFFU));
     outb(PIT_CH0_DATA, (UINT8)((divisor >> 8) & 0xFFU));
 
-    kprintf("[OK] x86_64 PIT+PIC timer armed (pit_base=%llu Hz, tick=%u Hz, vec=%u, div=%llu)\n",
+    boot_trace("[OK] x86_64 PIT+PIC timer armed (pit_base=%llu Hz, tick=%u Hz, vec=%u, div=%llu)\n",
             (unsigned long long)PIT_BASE_HZ,
             tick_hz,
             X64_IRQ0_VECTOR,

@@ -14,6 +14,8 @@
 #include <syscall_abi.h>
 #include <image.h>
 
+// Only the boot task can create PID 1. This bit is rejected by SYS_SPAWN.
+#define TASK_SPAWN_INIT (1U << 31)
 #define SCHED_MAX_TASKS          32U
 #define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
 #define SCHED_DEFAULT_QUANTUM    2U   // 2 ticks = 20 ms at 100 Hz

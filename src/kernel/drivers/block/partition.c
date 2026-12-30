@@ -49,12 +49,15 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
     static const UINT8 scratch_type[16] = {
         0x4a,0x4f,0x53,0x54,0x45,0x53,0x54,0x41,0x80,0x53,0x43,0x52,0x41,0x54,0x43,0x48
     };
-    // Separate type for the 37 MiB FAT32 test disk in tests/fat32_image.py.
+    // Dedicated type shared by the 37 MiB jOS volumes in tools/root_image.py.
     static const UINT8 fat_type[16] = {
         0x4a,0x4f,0x53,0x46,0x41,0x54,0x33,0x42,0x80,0x56,0x4f,0x4c,0x55,0x4d,0x45,0x31
     };
     // A name alone never grants access. Only the dedicated FAT32 type,
-    // layout and both intact GPT copies can opt in to a /home mount.
+    // layout and both intact GPT copies can opt in to an automatic mount.
+    static const UINT8 root_name[72] = {
+        'j',0,'O',0,'S',0,' ',0,'R',0,'o',0,'o',0,'t',0
+    };
     static const UINT8 home_name[72] = {
         'j',0,'O',0,'S',0,' ',0,'H',0,'o',0,'m',0,'e',0
     };
@@ -105,6 +108,7 @@ static int gpt(const BlockDevice* disk, int backup, Header* h, PartitionTable* t
             part->fat_test =
                 !memcmp(entry, fat_type, 16) && !le64(entry+48) && disk->count == 75776 &&
                 !i && !off && first == 2048 && last == 73727;
+            part->root = part->fat_test && !memcmp(entry+56,root_name,sizeof(root_name));
             part->home = part->fat_test && !memcmp(entry+56,home_name,sizeof(home_name));
             memcpy(guids[table->used-1], entry+16, 16);
         }
@@ -154,6 +158,7 @@ static int scan(const BlockDevice* disk, PartitionTable* table) {
             table->entries[i].scratch = 0;
             table->entries[i].fat_test = 0;
             table->entries[i].home = 0;
+            table->entries[i].root = 0;
         }
     return BLOCK_OK;
 }

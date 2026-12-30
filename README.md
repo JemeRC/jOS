@@ -2,79 +2,56 @@
 
 jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha VI.3 storage preview
+## Alpha VI.3.3 system preview
 
-Run `make run-home` on the host. This creates a separate `jos-home.img` for
-the x86-64 BIOS guest. In the jOS shell, try the following commands.
+Start with `make run` for x86-64 BIOS, `make run-arm64` for AArch64 or
+`make run-riscv64` for RV64. See [first boot](#first-boot-in-qemu) for the
+tools. The run target creates a 37 MiB VirtIO disk next to the Makefile.
+On first boot jOS installs `/sbin/init` and the user programs. On later
+boots it loads them from the same FAT32 volume.
+
+At the jOS prompt, try the following commands.
 
 ```sh
 df
+ps
 cd
 pwd
 echo Hello from jOS > 'My first note.txt'
 sync
 ```
 
-Close QEMU after `sync` returns. Run `make run-home` again and check the file
-with `cat '/home/My first note.txt'`. Only `/home` persists. The system still
-installs its programs into a RAM filesystem at each boot.
+Wait for the prompt, close QEMU and run the same target again.
+`cat '/home/My first note.txt'` should print `Hello from jOS`.
+The root filesystem includes `/bin`, `/sbin`, `/etc`, `/home` and `/var`.
+Files in `/tmp` live in RAM. The kernel supplies `/dev` at boot.
 
-The [math library](jLibC/README.md#user-space-math) is linked into user
-programs on supported floating-point profiles. `make check-math` compares
-the implementation with the host math library.
+**Keep the disk when rebuilding.** The default filename is
+`jos-root-<architecture>-<USER_FP>.img`, for example `jos-root-x86_64-hard.img`.
+`make clean` leaves it in place. Recompiling the kernel does not update
+already installed user programs. To try updated binaries on a fresh disk,
+use `make run ROOT_IMAGE=jos-root-experiment.img`. Reuse that name for later
+sessions. Older home, FAT32 and scratch images stay separate.
 
-### Manual FAT32 mount
+| Command on the host | What it runs |
+| --- | --- |
+| `make run` | Normal boot with the persistent system disk |
+| `make DEBUG=1 run` | Boot diagnostics and demo programs in RAM, with no system disk attached |
+| `make check-host` | Host tests including jLibC, CPU profiles and the modeled storage controller |
+| `make check-system` | Normal boot, file persistence and recovery on three QEMU targets with temporary disks |
+| `make check` | Host checks, normal boot checks and debug serial suites on all three architectures |
 
-Use `make run-fat32` for a persistent 37 MiB VirtIO test image, `jos-fat32.img`.
-The x86-64 BIOS guest starts with an empty `/mnt` directory. Run these commands
-at the jOS prompt on the first boot.
-
-```sh
-mount /dev/vda1 /mnt
-df
-mkdir /mnt/docs
-echo Hello from jOS > /mnt/docs/test.txt
-cp /bin/echo /mnt/run
-sync
-umount /mnt
-```
-
-Close QEMU, start `make run-fat32` again and read the same files.
-
-```sh
-mount /dev/vda1 /mnt
-cat /mnt/docs/test.txt
-/mnt/run Hello from disk
-umount /mnt
-```
-
-The preview supports ASCII file names up to 63 characters and 8.3 directory
-names. Only the dedicated test partition
-allows FAT writes. The root filesystem is still volatile. See the [FAT32
-guide](docs/fat32.md) for limits, recovery and tests. Run `make check-fat32`
-on the host or `make check-fat32-qemu` for two pairs of boots on each target.
-
-### Raw sector demo
-
-jOS now transfers raw sectors through VirtIO Block on QEMU. The [storage guide](docs/storage.md) covers PCI on x86-64, MMIO on AArch64 and RV64, MBR and GPT partitions, and write restrictions. The root filesystem still lives in RAM.
-
-On the Linux host, install the [BIOS build tools](#tools-by-target) and Python 3, then run `make run-storage`. This x86-64 demo creates `jos-scratch.img` in the repository root and reuses it across boots. In the jOS user shell, run the following commands.
-
-```sh
-ls /dev
-cat /dev/devices
-cat /dev/kmsg
-echo jOS saved data > /dev/vda1
-cat /dev/vda1
-```
-
-Close QEMU after the prompt returns. Run `make run-storage` again, then `cat /dev/vda1`. The first line should still read `jOS saved data`. The second sector should still contain `jOS sector two`. This test partition is a fixed 1024-byte region. A shorter write leaves trailing bytes intact. Files stored in tmpfs disappear on reboot.
-
-`make check-storage` tests the queue, PCI transport, partitions and byte access with a modeled controller. `make check-foundation` exercises the [kernel foundation](docs/kernel-foundation.md). `make check-architectures` runs the FAT32 suite and two raw storage boots per QEMU target with disposable images.
+See the [FAT32 guide](docs/fat32.md) for disk selection, recovery and limits,
+the [storage guide](docs/storage.md) for device discovery and the
+[math library](jLibC/README.md#user-space-math) for floating-point support.
 
 ## Application compatibility
 
 We develop common features for all three architectures and isolate CPU-specific behavior under `src/kernel/arch`. The [architecture and ABI guide](docs/architecture.md) describes the design, Linux syscall coverage and release checks.
+
+The example programs in this section ship with `DEBUG=1`. Use
+`make DEBUG=1 run` or the corresponding debug build for another CPU.
+The executable loaders remain available during normal boot.
 
 ### Try a Windows console program
 
@@ -108,23 +85,22 @@ Use `make check-abi` for host syscall tests, `make check-exec` for format and Wi
 
 ## Native environment
 
-**Alpha V** brings per-process working directories, environment variables, job control, pipelines, file redirection and a dynamic heap to the [user programs](user/). The [jLibC library](jLibC/README.md) provides buffered I/O, allocation, file and process APIs.
+jOS supports per-process working directories, environment variables, job control, pipelines, file redirection and a dynamic heap for [user programs](user/). The [jLibC library](jLibC/README.md) provides buffered I/O, allocation, file and process APIs.
 
 The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 and supported PE32+ programs in user mode. The default prompt runs [the user shell](user/sh.c) as `/bin/sh`. [jShell](src/kernel/shell/jShell.c) provides a recovery console inside the kernel.
 
 ## First boot in QEMU
 
-For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
+For the x86-64 BIOS target on Linux, install Git, Python 3, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b alpha-vi.3/storage https://github.com/JemeRC/jOS.git
+git clone -b alpha-vi.3/system https://github.com/JemeRC/jOS.git
 cd jOS
-make run-bios-64
+make run
 ```
 
-The run target opens a QEMU window. Watch the terminal for serial output. The kernel runs its smoke tests automatically before starting the shell.
-
-An intentional test named `u_fault` prints a `[USER FAULT]` line. Look for the subsequent `[OK] User-mode smoke test passed` and `[OK] ELF64 smoke test passed` messages. The [Alpha V user test](user/alpha_v.c) checks heap growth, page reuse and pipe behavior. Look for `[OK] Alpha V user heap and pipe tests passed`. The ELF64 test expects `/bin/hello` to exit with **100**. A successful boot ends at this prompt.
+The run target opens a QEMU window. Watch the terminal for serial output.
+Look for `Mounted FAT32 root` and the user prompt.
 
 ```text
 jOS user shell (/bin/sh) - type 'help' for commands.
@@ -179,17 +155,18 @@ An explicit file redirection overrides the pipe for that stream. The last stage 
 
 ### Recovery console
 
-Type `exit` or press Ctrl+D on an empty line to leave the initial user shell and switch to `jShell>`. The kernel also takes this path if it cannot prepare the embedded programs, cannot start `/bin/sh`, or receives a fault exit from the shell. A failed child command returns control to the user shell.
+Type `exit` or press Ctrl+D on an empty line to leave the initial user shell and switch to `jShell>`. The kernel also enters recovery when it cannot mount or prepare the root disk, launch `/sbin/init` or keep the initial user shell running. A failed child command returns control to the user shell.
 
 ```text
 jOS:/$ exit
-[... ms] [INFO] [shell] /bin/sh exited (status 0)
+/bin/sh exited (status 0)
+[... ms] [INFO] [boot] init exited (status 0)
 [... ms] [INFO] [shell] Switching to kernel recovery shell
 [OK] jShell ready (type 'help')
 jShell> uname
 ```
 
-Use `devices` to inspect driver bindings and `dmesg warn` to see warnings and more severe events. `dmesg` prints every retained level. Use `mem`, `heap`, `ps` or `uptime` for diagnostics. Run `spawn 2` and then `ps` to inspect the two demo workers before they finish. Reboot to start a fresh user session.
+Use `devices` to inspect driver bindings and `dmesg warn` to see warnings and more severe events. `dmesg` prints every retained level. Use `mem`, `heap`, `ps` or `uptime` for diagnostics. The demo commands `spawn` and `panic` require `DEBUG=1`. Reboot to start a fresh user session.
 
 Use the serial terminal on all targets. The x86-64 kernel also accepts PS/2 keyboard input in the QEMU window.
 
@@ -225,6 +202,12 @@ The two direct-boot `virt` targets load a stage-two ELF and place a FAT image in
 
 ### Rebuilding and debugging
 
+`DEBUG=1` selects a separate build under `build/debug/`. The debug-only
+[boot tests](src/kernel/debug/boot_tests.c) include an intentional `u_fault`
+followed by the user-mode and ELF64 success messages. The user test
+`/bin/hello` should exit with status 100. The `debug-*` targets enable
+QEMU logging and respect the same `DEBUG` setting.
+
 - **Incremental builds** track headers, linker scripts and embedded ELF and PE files. Run `make clean` once if you have objects from the old build system. Then use commands such as `make -j4 bios-64`. Cleaning removes `build/` and keeps `debug/`.
 - **To check both prompts**, run `make check-shell` with Python 3 and QEMU installed. The [serial test](tests/shell_smoke.py) checks heap and pipe test results, working directories, file operations, command lookup, redirection, binary transfers through pipelines, line editing, job control and the transition to jShell after `exit`.
 - **For interrupt and reset traces**, use a debug target. For example, `make debug-bios-64` writes `debug/qemu_debug_64.log`. Debug targets pass `-no-reboot -no-shutdown` to QEMU and keep serial output in the terminal.
@@ -238,14 +221,14 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 ## From bootloader to shell
 
 1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
-2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts and timers. [Driver initialization](src/kernel/drivers/core/init.c) runs before the scheduler starts.
-3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. Regular files in `tmpfs` disappear on reboot. A unique opt-in jOS Home partition mounts at `/home`. The block nodes under `/dev` expose their backing media.
-4. The kernel installs six native programs, a Linux probe and a Windows probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
-5. After initializing input, the boot task starts `/bin/sh` and waits for it. The shell waits for foreground commands and checks background jobs with `SYS_WAIT_NOHANG`. The recovery console uses the boot task's stack, so starting it requires no new task allocation.
+2. [Kernel startup](src/kernel/kernel.c) initializes the console, memory managers, interrupts, timer, drivers and scheduler. Required mapping checks run on every boot.
+3. [System setup](src/kernel/fs/system.c) selects a unique `jOS Root` partition, installs the native programs only on a fresh marked volume and mounts `devfs` and `tmpfs` at `/dev` and `/tmp`.
+4. The boot task (PID 0) launches [init](user/init.c) as PID 1. It sets `HOME` and starts `/bin/sh`. The [system call interface](src/include/syscall_abi.h) connects these programs to kernel services.
+5. The user shell manages foreground commands and background jobs. When the shell exits, init collects its status and exits. The boot task syncs the filesystems and enters jShell on its own stack.
 
 ## Developing jLibC
 
-Run `cpuinfo` in either shell to see the detected hardware and selected user programs. On RV64, one default image selects LP64D, LP64F or software LP64 at boot. Run `make check-cpu check-soft-float check-hard-float` for host tests and `make check-riscv-fp` to exercise all three CPU configurations in QEMU. The [floating-point guide](docs/hard-float.md) explains the selection and the public math functions exercised at boot.
+Run `cpuinfo` in either shell to see the detected hardware and selected user programs. On RV64, a fresh disk gets LP64D, LP64F or software LP64 on first boot. Run `make check-cpu check-soft-float check-hard-float` for host tests and `make check-riscv-fp` to exercise all three CPU configurations in QEMU. The [floating-point guide](docs/hard-float.md) explains the selection and the public math functions exercised during debug boot.
 
 The user build links jLibC into each native program. Run `make -C jLibC test` for the host tests or `make -C jLibC` to build all three archives. See the [library guide](jLibC/README.md) for a worked example, ABI details and current limits. The shell also uses [syscall wrappers](user/jos_user.h) directly and accepts `sh -c 'cd /bin; pwd'` for noninteractive commands.
 

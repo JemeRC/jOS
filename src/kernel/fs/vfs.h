@@ -146,6 +146,7 @@ int  vfs_mount(const char* path, VfsNode* root);
 void vfs_dump_mounts(void);
 // Boot only. Return 1 if mounted, 0 if absent, negative on failure.
 int  vfs_mount_home(void);
+int  vfs_mount_root(void);
 int  vfs_mount_fat(const char* device, const char* path, int read_only);
 int  vfs_umount(const char* path);
 int  vfs_sync(void);

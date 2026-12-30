@@ -1,4 +1,4 @@
-// QEMU virt direct-boot boards only. UEFI may describe a different machine.
+// QEMU virt layouts. UEFI requires explicit transport ranges from a device tree.
 #include <drivers/bus/discovery.h>
 #include <lib/klog.h>
 #include <mm/pmm.h>
@@ -44,7 +44,7 @@ void virt_discover(const BootInfo* boot, const VirtLayout* board) {
         (board->stride & (board->stride-1)) || (board->base & (PAGE_SIZE-1)) ||
         board->base > ~0ULL - board->stride*board->count ||
         boot->HhdmOffset > ~0ULL - board->base - board->stride*board->count) return;
-    if (boot->RuntimeServices) {
+    if (boot->RuntimeServices && !boot->DtbAddress) {
         klog_info("virt", "UEFI board, skipping fixed MMIO windows");
         return;
     }

@@ -7,52 +7,24 @@ import tempfile
 
 from storage_image import gpt_image
 
-SECTORS, START, SIZE, RESERVED, TABLE = 75776, 2048, 71680, 32, 560
-TYPE = bytes.fromhex("4a4f53464154334280564f4c554d4531")
-BASE = START * 512
-FAT = BASE + RESERVED * 512
-DATA = FAT + 2 * TABLE * 512
-END = BASE + SIZE * 512
-CLUSTERS = (END - DATA) // 512
+import root_image
+from root_image import SECTORS, START, SIZE, BASE, FAT, DATA, END, CLUSTERS
 
 
 def image(home=False):
-    name = "jOS Home" if home else "jOS FAT32"
-    disk = gpt_image(SECTORS, TYPE, START, START + SIZE - 1, name)
-    boot = bytearray(512)
-    boot[:11] = b"\xeb\x58\x90JOSFAT32"
-    struct.pack_into("<HBHBHHBHHHII", boot, 11, 512, 1, RESERVED, 2, 0,
-                     0, 0xf8, 0, 63, 255, START, SIZE)
-    struct.pack_into("<IHHIHH", boot, 36, TABLE, 0, 0, 2, 1, 6)
-    struct.pack_into("<BBBI11s8s", boot, 64, 0x80, 0, 0x29, 0x4a4f5332,
-                     b"NO NAME    ", b"FAT32   ")
-    boot[510:] = b"\x55\xaa"
-    info = bytearray(512)
-    struct.pack_into("<I", info, 0, 0x41615252)
-    struct.pack_into("<III", info, 484, 0x61417272, CLUSTERS - 1, 3)
-    info[510:] = b"\x55\xaa"
-    for off in (BASE, BASE + 6*512):
-        disk[off:off+512] = boot
-        disk[off+512:off+1024] = info
-        disk[off+1534:off+1536] = b"\x55\xaa"
-    for off in (FAT, FAT + TABLE*512):
-        struct.pack_into("<III", disk, off, 0x0ffffff8, 0xffffffff, 0x0fffffff)
-    return disk
+    return root_image.fat_image("jOS Home" if home else "jOS FAT32")
 
 
 def check_layout(data, home=False):
-    original = image(home)
-    if (len(data) != len(original) or data[:BASE+512] != original[:BASE+512]
-            or data[END:] != original[END:]
-            or data[BASE+6*512:BASE+7*512] != original[BASE+6*512:BASE+7*512]):
-        raise ValueError("Unexpected GPT or boot sectors. Use a separate jOS FAT32 image.")
-    if data[FAT:FAT+TABLE*512] != data[FAT+TABLE*512:DATA]:
-        raise ValueError("The FAT mirrors differ")
+    root_image.check_layout(data, "jOS Home" if home else "jOS FAT32")
 
 
-def verify(data, expected, home=False):
+def verify(data, expected, home=False, root=False):
     """Walk both directory and file chains independently from the guest."""
-    check_layout(data, home)
+    if root:
+        root_image.check_layout(data, root_image.ROOT_NAME)
+    else:
+        check_layout(data, home)
     fat = [x & 0x0fffffff for x in struct.unpack_from(f"<{CLUSTERS+2}I", data, FAT)]
     used = set()
 
@@ -129,6 +101,36 @@ def verify(data, expected, home=False):
             raise ValueError("Incorrect FSInfo free count")
 
 
+SYSTEM_PROGRAMS = ("/sbin/init", "/bin/sh", "/bin/cat", "/bin/ls", "/bin/echo", "/bin/sleep")
+
+
+def check_root(executable, disk):
+    def run(mode):
+        subprocess.run([executable, str(disk), "root-" + mode], check=True)
+
+    for data in (image(), image(home=True)):
+        disk.write_bytes(data)
+        run("foreign")
+        try:
+            root_image.prepare(disk)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a non-system image")
+        assert disk.read_bytes() == data
+    disk.unlink()
+    root_image.prepare(disk)
+    for mode in ("ambiguous", "invalid", "degraded", "fresh-ro", "partial", "write", "reuse", "read"):
+        run(mode)
+    before = disk.read_bytes()
+    root_image.prepare(disk)
+    assert disk.read_bytes() == before
+    files = {path: b"jOS ELF" for path in SYSTEM_PROGRAMS}
+    files["/home/note"] = b"jOS persists\n"
+    verify(before, files, root=True)
+    print("FAT32 system install, reboot, RAM overlays and recovery checks passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
@@ -153,6 +155,7 @@ def main():
             disk.write_bytes(foreign)
             subprocess.run([str(args.path.resolve()), str(disk), "home-foreign"], check=True)
             print("FAT32 home persistence, read-only restart and fallback checks passed")
+            check_root(str(args.path.resolve()), disk)
     elif args.path.is_symlink() or args.path.exists():
         if not args.path.is_file() or args.path.is_symlink() or args.path.stat().st_size != SECTORS*512:
             parser.error("Expected a regular jOS FAT32 test image")

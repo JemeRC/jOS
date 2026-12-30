@@ -32,12 +32,15 @@ integer bit-pattern API in `<jos/soft_float.h>` for that build. Normal C
 
 ## Boot selection
 
-The boot CPU determines the native program set installed into `/bin`. A
+The boot CPU determines the native program set installed into `/bin` and
+`/sbin` on a fresh root disk. Reused volumes retain their installed ABI.
+Select a new `ROOT_IMAGE` when changing CPU capabilities. Debug builds
+install the selected programs into RAM at every boot under `DEBUG=1`. A
 default RV64 image contains all three sets. Each is linked against its own
 `crt0.o` and `libc.a`. Setting `USER_FP` limits the highest profile included
 in the image. For example, `make USER_FP=single riscv64` includes LP64F
 and LP64. The main output lives in `build/user`, and additional variants
-live in `build/single/user` and `build/soft/user`. The PE probe stays separate.
+live in `build/single/user` and `build/soft/user`. Debug builds use `build/debug/` as the base directory and include the PE probe.
 
 The RV64 bootloader passes `misa` from machine mode in `a1` and leaves
 `FS` off. The kernel enables FP only when F is reported and verifies the
@@ -63,7 +66,7 @@ helpers use [jos/fp.h](../jLibC/include/jos/fp.h) to select the available
 precision. On x86-64 and AArch64 the soft builds prohibit floating-point
 registers and omit these functions. Kernel code still uses integer operations.
 
-The [boot test](../user/hard_float.c) calls `sqrt`, `hypot`, `pow` and `round`
+The [debug boot test](../user/hard_float.c) calls `sqrt`, `hypot`, `pow` and `round`
 with exactly representable results before checking the per-task rounding
 mode and exception state. The [host comparisons](../jLibC/tests/math_bench.c)
 compile a separate set of prefixed math functions and compare with libm.

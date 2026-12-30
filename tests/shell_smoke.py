@@ -12,7 +12,8 @@ import tempfile
 import storage_image
 
 
-def check_console(vm, arch="x86_64", verify_saved=False, scenario=None):
+def check_console(vm, arch="x86_64", verify_saved=False, scenario=None,
+                  system=False, recovery=None):
     with selectors.DefaultSelector() as selector:
         selector.register(vm.stdout, selectors.EVENT_READ)
 
@@ -40,6 +41,19 @@ def check_console(vm, arch="x86_64", verify_saved=False, scenario=None):
             vm.stdin.write(line + b"\n")
             vm.stdin.flush()
             return expect(prompt, *markers)
+
+        if recovery:
+            expect(b"jShell> ", recovery, b"jShell ready")
+            command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
+            return
+        if system:
+            boot = expect(b"jOS:/$ ", b"Mounted FAT32 root", b"jOS user shell (/bin/sh)")
+            if b"smoke test passed" in boot or b"process isolation passed" in boot:
+                raise RuntimeError("Debug diagnostics ran during normal boot")
+            if (b"Installing jOS" in boot) == verify_saved:
+                raise RuntimeError("Unexpected system installation state")
+            scenario(command, verify_saved)
+            return
 
         boot = expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
                       b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",

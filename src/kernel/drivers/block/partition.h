@@ -9,6 +9,7 @@ typedef struct {
     UINT64 first, count;
     UINT32 number;
     int scratch;
+    int root;      // Explicit system volume, distinct from scratch and home
     int home;      // Exact opt-in name on the validated FAT32 fixture
     int fat_test;  // Private writable FAT32 fixture, never a raw device grant
 } Partition;

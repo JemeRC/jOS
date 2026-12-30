@@ -7,7 +7,14 @@
 # DIRECTORY DEFINITIONS
 # ==============================================================================
 SOURCE_DIR       = src
-BUILD_DIR        = build
+DEBUG ?= 0
+ifneq ($(DEBUG),0)
+ifneq ($(DEBUG),1)
+$(error DEBUG must be 0 or 1)
+endif
+endif
+export DEBUG
+BUILD_DIR        = build$(if $(filter 1,$(DEBUG)),/debug)
 DEBUG_DIR        = debug
 # Deliver Ctrl+C to the guest on serial input.
 QEMU_SERIAL      = -chardev stdio,id=tty,signal=off -serial chardev:tty
@@ -104,7 +111,7 @@ ARM_VIRTUAL_MACHINE_FIRMWARE ?= $(shell find /usr/share/qemu-efi-aarch64 /usr/sh
 # MAIN USER COMMANDS (PHONY TARGETS)
 # ==============================================================================
 .PHONY: all efi efi-aa64 bios-64 arm64 riscv64 clean help \
-        run-all run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 \
+        run run-all run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64 \
         debug-efi debug-efi-aa64 debug-bios-64 debug-arm64 debug-riscv64 BUILD_DIR_Setup
 
 help:
@@ -120,16 +127,18 @@ help:
 	@echo "  make riscv64      - Build Bare-Metal RISC-V 64 disk image"
 	@echo ""
 	@echo "Emulation / Execution Targets (QEMU):"
+	@echo "  make run          - Boot the x86-64 system with its persistent root"
+	@echo "  make DEBUG=1 run  - Boot diagnostics in RAM, without the system disk"
+	@echo "  make check        - Run host checks and release + debug QEMU suites"
+	@echo "  make check-host   - Run checks without QEMU"
+	@echo "  make check-system - Test normal boot, persistence and recovery on three architectures"
 	@echo "  make run-all	   - Run all bootloader and kernel targets"
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
-	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
 	@echo "  make check-soft-float - Compare software arithmetic with host hardware"
 	@echo "  make check-riscv-fp   - Boot one RV64 image with D, F only and no FPU"
-	@echo "  make run-home        - Start BIOS with a persistent /home test partition"
-	@echo "  make run-fat32       - Start BIOS with a persistent FAT32 test partition"
 	@echo "  make check-fat32     - Test FAT32 with the host VirtIO model"
 	@echo "  make check-fat32-qemu - Test manual and /home mounts across boots on three architectures"
 	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
@@ -138,7 +147,7 @@ help:
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
 	@echo "  make check-abi    - Test both Linux syscall tables on the host"
-	@echo "  make check-architectures - Run host ABI and three QEMU serial suites"
+	@echo "  make check-architectures - Run the host and QEMU suites (same as check)"
 	@echo "  make check-shell  - Check the user shell and jShell via QEMU serial (Python 3)"
 	@echo "  make run-arm64    - Run Bare-Metal ARM64 in QEMU"
 	@echo "  make run-riscv64  - Run Bare-Metal RISC-V 64 in QEMU"
@@ -201,13 +210,9 @@ check-fat32:
 		src/kernel/drivers/virtio/queue.c src/kernel/drivers/block/block.c \
 		src/kernel/drivers/block/partition.c src/kernel/fs/block_nodes.c \
 		src/kernel/fs/vfs.c src/kernel/fs/tmpfs.c src/kernel/fs/fat32.c \
-		src/kernel/fs/fat32_disk.c -o $(BUILD_DIR)/tests/fat32
+		src/kernel/fs/fat32_disk.c src/kernel/fs/system.c src/kernel/arch/capabilities.c \
+		-o $(BUILD_DIR)/tests/fat32
 	python3 -B tests/fat32_image.py --check $(BUILD_DIR)/tests/fat32
-
-check-fat32-qemu: check-fat32 bios-64 arm64 riscv64
-	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
-	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
-	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 
 .PHONY: check-storage
 check-storage:
@@ -221,7 +226,7 @@ check-storage:
 .PHONY: check-foundation
 check-foundation:
 	@mkdir -p $(BUILD_DIR)/tests
-	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/foundation.c \
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -DJOS_DEBUG=1 tests/foundation.c \
 		src/kernel/lib/kprintf.c src/kernel/lib/klog.c \
 		src/kernel/drivers/core/device.c src/kernel/drivers/bus/pci.c src/kernel/drivers/bus/virt_board.c \
 		src/kernel/drivers/bus/firmware.c src/kernel/drivers/virtio/identify.c \
@@ -243,14 +248,37 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-math check-fat32-qemu check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+# Serial diagnostics need the debug binaries. System checks always use a
+# separate release build and fresh temporary disks, never the developer's root.
+.PHONY: check check-host check-system check-riscv-fp
+check: check-architectures
+check-host: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec check-fat32
+	@$(MAKE) -C jLibC test COMPILER="$(HOST_CC)"
+
+ifeq ($(DEBUG),0)
+check-architectures check-shell check-riscv-fp check-fat32-qemu:
+	@$(MAKE) DEBUG=1 $@
+
+check-system: bios-64 arm64 riscv64
+	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
+	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+else
+check-system:
+	@$(MAKE) DEBUG=0 check-system
+
+check-fat32-qemu: check-fat32 bios-64 arm64 riscv64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
+	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
+
+check-architectures: check-host check-system check-fat32-qemu bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
 	python3 -B tests/riscv_fp.py $(BUILD_DIR) $(USER_FP)
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 
-.PHONY: check-riscv-fp
 check-riscv-fp: check-cpu check-soft-float riscv64
 	python3 -B tests/riscv_fp.py $(BUILD_DIR) $(USER_FP)
 	@set -e; for mode in hard single soft; do \
@@ -262,7 +290,12 @@ check-shell: check-storage check-foundation check-exec bios-64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
+endif
+
+run: run-bios-64
 all: efi efi-aa64 bios-64 arm64 riscv64
+# Firmware and direct boot for one architecture share a writable disk.
+.NOTPARALLEL: run-all
 run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
 
 # ==============================================================================
@@ -299,6 +332,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/sync/sync.c \
 	$(SOURCE_DIR)/kernel/drivers/input.c \
 	$(SOURCE_DIR)/kernel/shell/jShell.c \
+	$(SOURCE_DIR)/kernel/fs/system.c \
 	$(SOURCE_DIR)/kernel/fs/fat32_disk.c \
 	$(SOURCE_DIR)/kernel/fs/fat32.c \
 	$(SOURCE_DIR)/kernel/fs/vfs.c \
@@ -312,6 +346,10 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/exec/pe64.c \
 	$(SOURCE_DIR)/kernel/exec/elf64.c \
 	$(SOURCE_DIR)/kernel/exec/embedded_user.S
+
+ifeq ($(DEBUG),1)
+KERNEL_COMMON_SRCS += $(SOURCE_DIR)/kernel/debug/boot_tests.c
+endif
 
 KERNEL_ARCH_SRCS_X86_64 = \
 	$(SOURCE_DIR)/kernel/arch/x86_64/virtio_pci.c \
@@ -355,6 +393,10 @@ KERNEL_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_x86_
 KERNEL_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_aa64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_aa64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_AA64)))
 KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_riscv64/%.o,$(patsubst $(SOURCE_DIR)/kernel/%.c,$(BUILD_DIR)/kobj_riscv64/%.o,$(KERNEL_COMMON_SRCS) $(KERNEL_ARCH_SRCS_RISCV64)))
 
+KERNEL_CONFIG := -DJOS_DEBUG=$(DEBUG)
+KERNEL_ASM_CONFIG := $(KERNEL_CONFIG) -DJOS_BUILD_DIR=$(BUILD_DIR)
+$(KERNEL_OBJS_X86_64) $(KERNEL_OBJS_AA64) $(KERNEL_OBJS_RISCV64): Makefile
+
 # Keep the incbin inputs in the same graph as the kernel, including under -j.
 USER_SRC := user
 OUT_DIR := $(BUILD_DIR)/user
@@ -387,7 +429,6 @@ endif
 
 $(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64) $(call win_inputs,x86_64)
 $(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64) $(call win_inputs,aarch64)
-$(KERNEL_OBJS_RISCV64): Makefile
 $(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64) $(call win_inputs,riscv64)
 
 -include $(KERNEL_OBJS_X86_64:.o=.d) $(KERNEL_OBJS_AA64:.o=.d) $(KERNEL_OBJS_RISCV64:.o=.d)
@@ -396,11 +437,11 @@ $(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64) $(call
 # --- x86_64 ---
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) $(KERNEL_CONFIG) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_X86_64) $(ASM_FLAGS_KERNEL_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_X86_64) $(ASM_FLAGS_KERNEL_X86_64) $(KERNEL_ASM_CONFIG) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64) $(SOURCE_DIR)/kernel/linker_64.ld
 	@$(LINKER_KERNEL_X86_64) $(LINKER_FLAGS_KERNEL_X86_64) -o $@ $(filter %.o,$^)
@@ -408,11 +449,11 @@ $(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64) $(SOURCE_DIR)/kernel/linker_64.ld
 # --- AArch64 ---
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) $(KERNEL_CONFIG) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_AA64) $(ASM_FLAGS_KERNEL_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_AA64) $(ASM_FLAGS_KERNEL_AA64) $(KERNEL_ASM_CONFIG) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64) $(SOURCE_DIR)/kernel/linker_aa64.ld
 	@$(LINKER_KERNEL_AA64) $(LINKER_FLAGS_KERNEL_AA64) -o $@ $(filter %.o,$^)
@@ -420,11 +461,11 @@ $(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64) $(SOURCE_DIR)/kernel/linker_aa
 # --- RISC-V 64 ---
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) $(KERNEL_CONFIG) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_RISCV64) $(ASM_FLAGS_KERNEL_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_RISCV64) $(ASM_FLAGS_KERNEL_RISCV64) $(KERNEL_ASM_CONFIG) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/KRNL64_RISCV64.ELF: $(KERNEL_OBJS_RISCV64) $(SOURCE_DIR)/kernel/linker_riscv64.ld
 	@$(LINKER_KERNEL_RISCV64) $(LINKER_FLAGS_KERNEL_RISCV64) -o $@ $(filter %.o,$^)
@@ -450,20 +491,44 @@ $(BUILD_DIR)/disk_efi.img: $(BUILD_DIR)/BOOTX64.EFI $(BUILD_DIR)/KRNL64.ELF
 	@mcopy -i $@ $(BUILD_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
+# Keep each target and ABI on its own volume. A normal boot never attaches
+# an old scratch, home or FAT test image. With DEBUG=1 use tmpfs only.
+run-bios-64 debug-bios-64 run-efi debug-efi: ROOT_ARCH = x86_64
+run-arm64 debug-arm64 run-efi-aa64 debug-efi-aa64: ROOT_ARCH = aarch64
+run-riscv64 debug-riscv64: ROOT_ARCH = riscv64
+ROOT_IMAGE ?= jos-root-$(ROOT_ARCH)-$(USER_FP).img
+ifeq ($(DEBUG),0)
+ROOT_DEVICE = $(if $(filter x86_64,$(ROOT_ARCH)),virtio-blk-pci,virtio-blk-device)
+ROOT_FLAGS = $(if $(filter-out x86_64,$(ROOT_ARCH)),-global virtio-mmio.force-legacy=false)
+ROOT_PCI = ,disable-legacy=on
+# Preserve the QEMU command and fall back to RAM recovery on an invalid image.
+define start_vm
+	@set --; if python3 -B tools/root_image.py "$(ROOT_IMAGE)"; then \
+		set -- $(ROOT_FLAGS) -drive "if=none,id=system,file=$(ROOT_IMAGE),format=raw" \
+			-device $(ROOT_DEVICE),drive=system$(if $(filter x86_64,$(ROOT_ARCH)),$(ROOT_PCI)); \
+	else echo "Root unavailable, starting RAM recovery" >&2; fi; \
+	exec $(QEMU_CMD) "$$@"
+endef
+else
+start_vm = @$(QEMU_CMD)
+endif
+
 .PHONY: check-efi
 check-efi:
 	@test -f "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
+run-efi: private QEMU_CMD = qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img $(QEMU_SERIAL)
 run-efi: check-efi efi
-	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img $(QEMU_SERIAL)
+	$(start_vm)
 
-debug-efi: check-efi efi
-	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none \
+debug-efi: private QEMU_CMD = qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none \
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi.img \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi.log \
 		$(QEMU_SERIAL)
+debug-efi: check-efi efi
+	@mkdir -p $(DEBUG_DIR)
+	$(start_vm)
 
 # ==============================================================================
 # UEFI BUILD & RUN RULES (AArch64)
@@ -490,17 +555,19 @@ $(BUILD_DIR)/disk_efi_aa64.img: $(BUILD_DIR)/BOOTAA64.EFI $(BUILD_DIR)/KRNL64_AA
 check-efi-aa64:
 	@test -f "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
+run-efi-aa64: private QEMU_CMD = qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio $(QEMU_SERIAL)
 run-efi-aa64: check-efi-aa64 efi-aa64
-	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio $(QEMU_SERIAL)
+	$(start_vm)
 
-debug-efi-aa64: check-efi-aa64 efi-aa64
-	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-aarch64 -M virt -cpu cortex-a57 -m 1024 \
+debug-efi-aa64: private QEMU_CMD = qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a57 -m 1024 \
 		-bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none \
 		-drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi_aa64.log \
 		$(QEMU_SERIAL)
+debug-efi-aa64: check-efi-aa64 efi-aa64
+	@mkdir -p $(DEBUG_DIR)
+	$(start_vm)
 
 # ==============================================================================
 # BARE-METAL ARM64 BUILD & RUN RULES
@@ -528,22 +595,24 @@ $(BUILD_DIR)/disk_arm64.img: $(BUILD_DIR)/stage2_aa64.bin $(BUILD_DIR)/KRNL64_AA
 	@mcopy -i $@ $(BUILD_DIR)/stage2_aa64.bin ::/STAGE2.BIN
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_AA64.ELF ::/KRNL64.ELF
 
-run-arm64: arm64
-	@qemu-system-aarch64 -M virt -cpu cortex-a53 -m 2G \
+run-arm64: private QEMU_CMD = qemu-system-aarch64 -M virt -cpu cortex-a53 -m 2G \
 		-kernel $(BUILD_DIR)/stage2_aa64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_arm64.img,addr=0x44000000 \
 		-device ramfb \
 		$(QEMU_SERIAL)
+run-arm64: arm64
+	$(start_vm)
 
-debug-arm64: arm64
-	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-aarch64 -M virt -cpu cortex-a53 -m 2G \
+debug-arm64: private QEMU_CMD = qemu-system-aarch64 -M virt -cpu cortex-a53 -m 2G \
 		-kernel $(BUILD_DIR)/stage2_aa64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_arm64.img,addr=0x44000000 \
 		-device ramfb \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_arm64.log \
 		$(QEMU_SERIAL)
+debug-arm64: arm64
+	@mkdir -p $(DEBUG_DIR)
+	$(start_vm)
 
 # ==============================================================================
 # BARE-METAL RISC-V 64 BUILD & RUN RULES
@@ -571,17 +640,16 @@ $(BUILD_DIR)/disk_riscv64.img: $(BUILD_DIR)/stage2_riscv64.bin $(BUILD_DIR)/KRNL
 	@mcopy -i $@ $(BUILD_DIR)/stage2_riscv64.bin ::/STAGE2.BIN
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64_RISCV64.ELF ::/KRNL64.ELF
 
-run-riscv64: riscv64
-	@qemu-system-riscv64 -M virt -cpu rv64 -m 2G \
+run-riscv64: private QEMU_CMD = qemu-system-riscv64 -M virt -cpu rv64 -m 2G \
 		-bios none \
 		-kernel $(BUILD_DIR)/stage2_riscv64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_riscv64.img,addr=0x84000000 \
 		-device ramfb \
 		$(QEMU_SERIAL)
+run-riscv64: riscv64
+	$(start_vm)
 
-debug-riscv64: riscv64
-	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-riscv64 -M virt -cpu rv64 -m 2G \
+debug-riscv64: private QEMU_CMD = qemu-system-riscv64 -M virt -cpu rv64 -m 2G \
 		-bios none \
 		-kernel $(BUILD_DIR)/stage2_riscv64.elf \
 		-device loader,file=$(BUILD_DIR)/disk_riscv64.img,addr=0x84000000 \
@@ -589,6 +657,9 @@ debug-riscv64: riscv64
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_riscv64.log \
 		$(QEMU_SERIAL)
+debug-riscv64: riscv64
+	@mkdir -p $(DEBUG_DIR)
+	$(start_vm)
 
 # ==============================================================================
 # BIOS 64-BIT BUILD & RUN RULES
@@ -613,29 +684,17 @@ $(BUILD_DIR)/disk_bios_64.img: $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2_64.bi
 	@dd if=$(BUILD_DIR)/stage2_64.bin of=$@ bs=512 seek=8 conv=notrunc status=none
 	@mcopy -i $@ $(BUILD_DIR)/KRNL64.ELF ::/KRNL64.ELF
 
-.PHONY: run-fat32 run-home
-run-fat32 run-home: bios-64
-	python3 -B tests/fat32_image.py $(if $(filter run-home,$@),--home) jos-$(@:run-%=%).img
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \
-		-drive if=none,id=storage,file=jos-$(@:run-%=%).img,format=raw \
-		-device virtio-blk-pci,drive=storage,disable-legacy=on $(QEMU_SERIAL)
-
-.PHONY: run-storage
-run-storage: bios-64
-	python3 -B tests/storage_image.py --reuse jos-scratch.img
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,if=ide,index=0,snapshot=on \
-		-drive if=none,id=storage,file=jos-scratch.img,format=raw \
-		-device virtio-blk-pci,drive=storage,disable-legacy=on $(QEMU_SERIAL)
-
+run-bios-64: private QEMU_CMD = qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 $(QEMU_SERIAL)
 run-bios-64: bios-64
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 $(QEMU_SERIAL)
+	$(start_vm)
 
-debug-bios-64: bios-64
-	@mkdir -p $(DEBUG_DIR)
-	@qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 \
+debug-bios-64: private QEMU_CMD = qemu-system-x86_64 -drive file=$(BUILD_DIR)/disk_bios_64.img,format=raw,media=disk,if=ide,index=0 \
 	-no-reboot -no-shutdown \
 	-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_64.log \
 	$(QEMU_SERIAL)
+debug-bios-64: bios-64
+	@mkdir -p $(DEBUG_DIR)
+	$(start_vm)
 
 # ==============================================================================
 # UTILITY DIRECTIVES

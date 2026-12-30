@@ -743,6 +743,21 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         EFI_Print(SystemTable, L"[OK] ACPI 2.0 RSDP located.\r\n");
     }
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+    // UEFI 2.10 section 4.6.1. QEMU virt can provide the MMIO transport
+    // list through its devicetree. Keep the pointer only if the final
+    // memory map below covers the complete blob in ordinary memory.
+    EFI_GUID dtbGuid = {0xb1b621d5, 0xf19c, 0x41a5,
+                        {0x83,0x0b,0xd9,0x15,0x2c,0x69,0xaa,0xe0}};
+    UINT64 dtb = 0;
+    for (UINTN i = 0; i < SystemTable->NumberOfTableEntries; i++) {
+        if (CompareGuid(&SystemTable->ConfigurationTable[i].VendorGuid, &dtbGuid)) {
+            dtb = (UINT64)SystemTable->ConfigurationTable[i].VendorTable;
+            break;
+        }
+    }
+#endif
+
     // --- UEFI Runtime Services Pass-Through ---
     boot_info->RuntimeServices = (UINT64)SystemTable->RuntimeServices;
 
@@ -915,6 +930,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         for (UINT64 i = 0; i < EntryCount; i++) {
             EFI_MEMORY_DESCRIPTOR* EfiDesc = (EFI_MEMORY_DESCRIPTOR*)((UINT8*)EfiMap + (i * DescriptorSize));
             if (EfiDesc->Type == EFI_MEMORY_MMIO || EfiDesc->Type == EFI_MEMORY_MMIO_PORT) continue;
+            UINT64 end = EfiDesc->PhysicalStart + EfiDesc->NumberOfPages * 4096ULL;
+            if ((UniversalMap[i].Type == MEM_ACPI_RECLAIM || UniversalMap[i].Type == MEM_BOOTLOADER ||
+                 UniversalMap[i].Type == MEM_USABLE) && dtb >= 4096 &&
+                dtb >= EfiDesc->PhysicalStart && dtb < ~HHDM_OFFSET &&
+                end >= dtb && end - dtb >= 40) {
+                const UINT8* p = (const UINT8*)dtb;
+                UINT32 n = ((UINT32)p[4]<<24) | ((UINT32)p[5]<<16) | (p[6]<<8) | p[7];
+                if (p[0] == 0xd0 && p[1] == 0x0d && p[2] == 0xfe && p[3] == 0xed &&
+                    n >= 40 && n <= 16U*1024*1024 && n <= end - dtb &&
+                    n <= ~HHDM_OFFSET - dtb) boot_info->DtbAddress = dtb;
+            }
             MapRange2MB_AA64(L0Low, L0Hhdm, EfiDesc->PhysicalStart,
                              EfiDesc->NumberOfPages * 0x1000ULL, AA64_ATTR_NORMAL_WB, 0);
         }

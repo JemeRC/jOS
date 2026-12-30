@@ -33,11 +33,14 @@ int ramdisk_init(void) {
     UINT32 index = device_count();
     if (driver_register(&driver) || device_register(&desc)) return 0;
     const BlockDevice* b = device_at(index)->block;
+    if (!b) return 0;
+#if JOS_DEBUG
     UINT8 src[SECTOR], dst[SECTOR];
     for (unsigned i = 0; i < SECTOR; i++) src[i] = (UINT8)i;
     if (block_write(b, SECTORS - 1, 1, src, sizeof(src)) ||
         block_read(b, SECTORS - 1, 1, dst, sizeof(dst)) || memcmp(src, dst, SECTOR) ||
         block_read(b, SECTORS, 1, dst, sizeof(dst)) != BLOCK_RANGE) return 0;
     memset(storage, 0, sizeof(storage));
+#endif
     return 1;
 }
