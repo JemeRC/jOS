@@ -6,5 +6,6 @@ int main(int argc, char** argv) {
         if (i > 1 && putchar(' ') == EOF) return 1;
         if (fputs(argv[i], stdout) == EOF) return 1;
     }
-    return putchar('\n') == EOF ? 1 : 0;
+    if (putchar('\n') == EOF || fflush(stdout) == EOF) return 1;
+    return 0;
 }
