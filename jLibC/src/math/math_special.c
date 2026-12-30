@@ -4,16 +4,16 @@
 // Target:      User-space (x86_64, AArch64, RISC-V 64)
 // Description: Implements erf, erfc, lgamma, and tgamma (double, float, and
 //              long double variants) per ISO C11/C17, plus POSIX signgam,
-//              using a convergent Taylor series for erf/erfc on |x| <= 1.5,
-//              Lentz continued fraction on x > 1.5, and Lanczos (g = 7).
+//              using polynomial fits for erf and scaled erfc, and Lanczos
+//              (g = 7) for gamma.
 // ==============================================================================
 
 #include "math_internal.h"
+#include "math_tables.h"
 
 int signgam = 1;
 
 #define JLIBC_2_SQRTPI   1.12837916709551257390
-#define JLIBC_SQRT_PI    1.77245385090551602730
 
 static int jlibc_is_nonpos_int(double x) {
     if (x > 0.0 || !isfinite(x)) {
@@ -45,59 +45,21 @@ static double jlibc_lgamma_pos(double x) {
     return 0.91893853320467274178 + (xm1 + 0.5) * log(t) - t + log(a);
 }
 
-static double jlibc_erf_series(double x) {
-    double ax = jlibc_fabs_f64(x);
-    if (ax < 0x1.0p-28) {
+static double jlibc_erf_small(double x) {
+    if (jlibc_fabs_f64(x) < 0x1p-28)
         return JLIBC_2_SQRTPI * x;
-    }
-    double x2   = -ax * ax;
-    double term = 1.0;
-    double sum  = 1.0;
-    for (int n = 1; n < 80; ++n) {
-        term *= x2 / (double)n;
-        double add = term / (double)(2 * n + 1);
-        sum += add;
-        if (jlibc_fabs_f64(add) <= jlibc_fabs_f64(sum) * 0x1.0p-54) {
-            break;
-        }
-    }
-    return jlibc_copysign_f64(JLIBC_2_SQRTPI * ax * sum, x);
+    return x * JLIBC_POLY(erf_unit, x * x - 0.5);
 }
 
-static double jlibc_erfc_cf(double x) {
-    double x2 = x * x;
-    if (x2 > 750.0) {
-        errno = ERANGE;
-        return 0.0;
-    }
-
-    const double tiny = 1e-300;
-    double f = x;
-    double C = f;
-    double D = 0.0;
-    for (int n = 1; n < 160; ++n) {
-        double a = 0.5 * (double)n;
-        double b = x;
-        D = b + a * D;
-        if (D == 0.0) {
-            D = tiny;
-        }
-        C = b + a / C;
-        if (C == 0.0) {
-            C = tiny;
-        }
-        D = 1.0 / D;
-        double delta = C * D;
-        f *= delta;
-        if (jlibc_fabs_f64(delta - 1.0) <= 0x1.0p-53) {
-            break;
-        }
-    }
-
-    double res = exp(-x2) / (JLIBC_SQRT_PI * f);
-    if (res == 0.0) {
-        errno = ERANGE;
-    }
+// Fit x * exp(x*x) * erfc(x), which stays bounded for all x >= 1.
+// Keep the rounding error of x*x out of the exponential's argument.
+static double jlibc_erfc_tail(double x) {
+    double t = 2.0 / (1.0 + x) - 0.5;
+    double err;
+    double x2 = jlibc_two_prod(x, x, &err);
+    double scaled = JLIBC_POLY(erfc_scaled, t) / x;
+    double res = exp(-x2) * (scaled - scaled * err);
+    if (res == 0.0) errno = ERANGE;
     return res;
 }
 
@@ -112,10 +74,10 @@ double erf(double x) {
     if (ax >= 6.0) {
         return jlibc_copysign_f64(1.0, x);
     }
-    if (ax <= 1.5) {
-        return jlibc_erf_series(x);
+    if (ax <= 1.0) {
+        return jlibc_erf_small(x);
     }
-    double res = 1.0 - jlibc_erfc_cf(ax);
+    double res = 1.0 - jlibc_erfc_tail(ax);
     return jlibc_copysign_f64(res, x);
 }
 
@@ -150,10 +112,10 @@ double erfc(double x) {
     if (x < 0.0) {
         return 2.0 - erfc(-x);
     }
-    if (x <= 1.5) {
-        return 1.0 - jlibc_erf_series(x);
+    if (x <= 1.0) {
+        return 1.0 - jlibc_erf_small(x);
     }
-    return jlibc_erfc_cf(x);
+    return jlibc_erfc_tail(x);
 }
 
 float erfcf(float x) {

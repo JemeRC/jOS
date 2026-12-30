@@ -39,6 +39,7 @@ double   jlibc_pow(double, double);
 double   jlibc_erf(double);      double   jlibc_erfc(double);
 double   jlibc_lgamma(double);   double   jlibc_tgamma(double);
 double   jlibc_ceil(double);     double   jlibc_floor(double);    double   jlibc_trunc(double);
+float    jlibc_roundf(float);
 double   jlibc_round(double);    double   jlibc_rint(double);
 double   jlibc_fmod(double, double);
 double   jlibc_remainder(double, double);
@@ -74,6 +75,7 @@ extern double (log)(double);
 extern double (log10)(double);
 extern double (log1p)(double);
 extern double (log2)(double);
+extern double (sqrt)(double);
 extern double (cbrt)(double);
 extern double (hypot)(double, double);
 extern double (pow)(double, double);
@@ -119,9 +121,12 @@ static uint64_t ulp_diff_f64(double a, double b) {
     uint64_t ua = f64_u64(a), ub = f64_u64(b);
     if (is_nan_u64(ua) || is_nan_u64(ub)) return is_nan_u64(ua) && is_nan_u64(ub) ? 0ULL : UINT64_MAX;
     if (a == b) return 0ULL;
-    int64_t sa = (ua >> 63) ? (int64_t)(0x8000000000000000ULL - ua) : (int64_t)ua;
-    int64_t sb = (ub >> 63) ? (int64_t)(0x8000000000000000ULL - ub) : (int64_t)ub;
-    return (sa > sb) ? (uint64_t)(sa - sb) : (uint64_t)(sb - sa);
+    if (is_inf_u64(ua) || is_inf_u64(ub)) return UINT64_MAX;
+    // Unsigned ordered keys avoid signed subtraction overflow across zero.
+    const uint64_t sign = 1ULL << 63;
+    uint64_t sa = (ua & sign) ? 0ULL - ua : ua + sign;
+    uint64_t sb = (ub & sign) ? 0ULL - ub : ub + sign;
+    return sa > sb ? sa - sb : sb - sa;
 }
 
 static uint64_t xorshift64(uint64_t* s) {
@@ -162,7 +167,12 @@ static void bench_unary(const char* name, fn1_t jfn, fn1_t rfn,
 
     uint64_t max_ulp = 0;
     int mismatches = 0;
-    int large_arg_warn = 0;
+    int huge_mismatches = 0;
+    uint64_t limit = 16;
+    if (!strcmp(name, "tgamma")) limit = 512;
+    if (!strcmp(name, "lgamma")) limit = 65536;
+    if (!strcmp(name, "j0") || !strcmp(name, "j1") ||
+        !strcmp(name, "y0") || !strcmp(name, "y1")) limit = 16384;
 
     for (int i = 0; i < n_spec; ++i) {
         double x = specials[i];
@@ -179,7 +189,7 @@ static void bench_unary(const char* name, fn1_t jfn, fn1_t rfn,
         }
         if (!ok) {
             if (is_huge) {
-                ++large_arg_warn;
+                ++huge_mismatches;
             } else {
                 ++mismatches;
                 if (mismatches <= 3) {
@@ -208,7 +218,7 @@ static void bench_unary(const char* name, fn1_t jfn, fn1_t rfn,
         double rv = rfn(x);
         uint64_t d = ulp_diff_f64(jv, rv);
         if (d != UINT64_MAX && d > max_ulp) max_ulp = d;
-        if (d == UINT64_MAX || d > 1000000ULL) {
+        if (d > limit) {
             ++mismatches;
             if (mismatches <= 3) {
                 printf("  [RAND MISMATCH] %-8s x=%g: jLibC=%g vs libm=%g (ulp=%llu)\n",
@@ -236,21 +246,65 @@ static void bench_unary(const char* name, fn1_t jfn, fn1_t rfn,
 
     free(xs);
 
-    if (mismatches > 0) {
-        total_failures += mismatches;
-    }
+    total_failures += mismatches + huge_mismatches;
 
     double ratio = (tr > 0.0) ? (tj / tr) : 0.0;
     if (max_ulp == UINT64_MAX) {
         printf("%-10s | range=[%8.2g, %8.2g] | max_ulp=  NaN/INF | jLibC=%7.2f ns | libm=%7.2f ns | %5.2fx | mis=%d (huge=%d)\n",
-               name, lo, hi, tj, tr, ratio, mismatches, large_arg_warn);
+               name, lo, hi, tj, tr, ratio, mismatches, huge_mismatches);
     } else {
         printf("%-10s | range=[%8.2g, %8.2g] | max_ulp=%9llu | jLibC=%7.2f ns | libm=%7.2f ns | %5.2fx | mis=%d (huge=%d)\n",
-               name, lo, hi, (unsigned long long)max_ulp, tj, tr, ratio, mismatches, large_arg_warn);
+               name, lo, hi, (unsigned long long)max_ulp, tj, tr, ratio, mismatches, huge_mismatches);
     }
 }
 
+static void regression_checks(void) {
+    int failures = 0;
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "math regression: %s\n", #expr); ++failures; \
+} } while (0)
+    const double tiny = 0x1p-1074;
+    CHECK(jlibc_j1(5.0) < 0 && jlibc_j1(-5.0) == -jlibc_j1(5.0));
+    CHECK(jlibc_jn(-1, 5.0) == -jlibc_j1(5.0));
+    CHECK(jlibc_jn(-2147483647 - 1, 1.0) == 0.0);
+    CHECK(ulp_diff_f64(jlibc_y1(0x1p-1022), y1(0x1p-1022)) <= 2);
+    CHECK(f64_u64(jlibc_round(-0x1.fffffffffffffp-2)) == (1ULL << 63));
+    CHECK(jlibc_roundf(0x1.fffffep-2f) == 0.0f);
+    CHECK(jlibc_round(-0.5) == -1 && jlibc_round(0.5) == 1);
+    CHECK(jlibc_pow(-3.0, 5.0) == -243.0 && jlibc_pow(-3.0, 4.0) == 81.0);
+    CHECK(jlibc_pow(0x1p+520, -2.0) == 0x1p-1040);
+    CHECK(f64_u64(jlibc_pow(-0.0, 3.0)) == (1ULL << 63));
+    CHECK(jlibc_pow(9.0, 0.5) == 3.0);
+    errno = 0;
+    CHECK(is_nan_u64(f64_u64(jlibc_pow(-2.0, 0.5))) && errno == EDOM);
+    errno = 0;
+    CHECK(is_inf_u64(f64_u64(jlibc_pow(1e300, 2.0))) && errno == ERANGE);
+    for (int i = 1; i < 32; ++i) {
+        for (int j = 1; j < 32; ++j) {
+            double a = i * tiny, b = j * tiny;
+            CHECK(jlibc_fmod(a, b) == fmod(a, b));
+            CHECK(jlibc_remainder(a, b) == remainder(a, b));
+            CHECK(jlibc_fmod(1.0, b) == fmod(1.0, b));
+        }
+    }
+
+    uint64_t rng = 0x748D385EF00DCAFEULL;
+    for (int e = 0; e < 2047; ++e) {
+        double x = u64_f64(((uint64_t)e << 52) | (xorshift64(&rng) & 0xfffffffffffffULL));
+        if (e & 1) x = -x;
+        CHECK(ulp_diff_f64(jlibc_sin(x), sin(x)) <= 4);
+        CHECK(ulp_diff_f64(jlibc_cos(x), cos(x)) <= 4);
+        CHECK(ulp_diff_f64(jlibc_tan(x), tan(x)) <= 6);
+        CHECK(ulp_diff_f64(jlibc_cbrt(x), cbrt(x)) <= 5);
+        CHECK(ulp_diff_f64(jlibc_hypot(x, x / 3.0), hypot(x, x / 3.0)) <= 2);
+    }
+#undef CHECK
+    total_failures += failures;
+    printf("Edge cases and exponent sweep: mismatches=%d\n", failures);
+}
+
 int main(void) {
+    regression_checks();
     const int N = 20000;
     printf("jLibC math differential + timing harness (N=%d samples/fn, ratio=jLibC/libm, lower=faster)\n", N);
     printf("----------------------------------------------------------------------------------------------------\n");
@@ -277,6 +331,7 @@ int main(void) {
     bench_unary("log1p",   jlibc_log1p,   log1p,   -0.9,       10.0,      0, N);
     bench_unary("log2",    jlibc_log2,    log2,     1e-12,     1e12,      0, N);
 
+    bench_unary("sqrt",    jlibc_sqrt,    sqrt,      0.0,       1e12,      0, N);
     bench_unary("cbrt",    jlibc_cbrt,    cbrt,    -1e12,      1e12,      0, N);
     bench_unary("erf",     jlibc_erf,     erf,     -5.0,       5.0,       0, N);
     bench_unary("erfc",    jlibc_erfc,    erfc,    -5.0,       20.0,      0, N);

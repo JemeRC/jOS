@@ -88,15 +88,15 @@ float sqrtf(float x) {
         return x;
     }
 #if defined(__x86_64__)
-    __asm__("sqrtss %0, %0" : "+x"(x));
+    __asm__ volatile("sqrtss %0, %0" : "+x"(x));
     return x;
 #elif defined(__aarch64__)
     float r;
-    __asm__("fsqrt %s0, %s1" : "=w"(r) : "w"(x));
+    __asm__ volatile("fsqrt %s0, %s1" : "=w"(r) : "w"(x));
     return r;
 #elif defined(__riscv) && defined(__riscv_flen) && (__riscv_flen >= 32)
     float r;
-    __asm__("fsqrt.s %0, %1" : "=f"(r) : "f"(x));
+    __asm__ volatile("fsqrt.s %0, %1" : "=f"(r) : "f"(x));
     return r;
 #else
     return (float)jlibc_sqrt_pos((double)x);
@@ -152,7 +152,7 @@ double cbrt(double x) {
     double m = jlibc_u64_to_f64((u & 0x000FFFFFFFFFFFFFULL) |
                                 ((uint64_t)(1023 + rem) << 52));
     double y = jlibc_u64_to_f64((jlibc_f64_to_u64(m) / 3ULL) + 0x2A9F7893E7800000ULL);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 4; ++i) {
         y = (2.0 * y + m / (y * y)) * (1.0 / 3.0);
     }
 
@@ -193,9 +193,11 @@ double hypot(double x, double y) {
         a = b;
         b = t;
     }
-    if (a == 0.0) {
-        return 0.0;
-    }
+    if (b == 0.0) return a;
+    // A very small second term cannot affect the nearest result. Avoid
+    // underflow from squaring b even when the norm itself is normal.
+    if ((jlibc_f64_to_u64(a) >> 52) - (jlibc_f64_to_u64(b) >> 52) > 54)
+        return a + b;
 
     // Rescale by a power of 2 when near overflow or underflow boundaries.
     double scale = 1.0;
@@ -203,14 +205,13 @@ double hypot(double x, double y) {
         a    *= 0x1.0p-600;
         b    *= 0x1.0p-600;
         scale = 0x1.0p+600;
-    } else if (a < 0x1.0p-500) {
+    } else if (a < 0x1.0p-450) {
         a    *= 0x1.0p+600;
         b    *= 0x1.0p+600;
         scale = 0x1.0p-600;
     }
 
-    double r = b / a;
-    double res = a * jlibc_sqrt_pos(1.0 + r * r) * scale;
+    double res = jlibc_sqrt_pos(a * a + b * b) * scale;
     if (isinf(res)) {
         errno = ERANGE;
     }
@@ -250,6 +251,15 @@ double pow(double x, double y) {
     if (isnan(x) || isnan(y)) {
         return x + y;
     }
+
+    if (y == 1.0) return x;
+    if (y == 2.0) {
+        double square = x * x;
+        if (isfinite(x) && x != 0.0 && (isinf(square) || square == 0.0))
+            errno = ERANGE;
+        return square;
+    }
+    if (y == 0.5 && x > 0.0 && isfinite(x)) return jlibc_sqrt_pos(x);
 
     int x_inf  = isinf(x);
     int y_inf  = isinf(y);
@@ -298,8 +308,21 @@ double pow(double x, double y) {
         x = -x;
     }
 
-    // General positive finite case: x^y = exp(y * log(x)).
-    double res = exp(y * log(x));
+    double res;
+    if (y_kind && jlibc_fabs_f64(y) <= 16.0) {
+        // Exponentiation by squaring. Invert first so x^-n may still
+        // produce a subnormal when x^n would have overflowed.
+        unsigned n = (unsigned)jlibc_fabs_f64(y);
+        double factor = y_neg ? 1.0 / x : x;
+        res = 1.0;
+        while (n) {
+            if (n & 1U) res *= factor;
+            n >>= 1;
+            if (n) factor *= factor;
+        }
+    } else {
+        res = exp(y * log(x));
+    }
     if (isinf(res)) {
         return jlibc_range_overflow_f64(sign);
     }

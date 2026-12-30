@@ -16,135 +16,67 @@
 // ==============================================================================
 
 // 32-bit big-endian fractional words of 2 / pi (2^-32 * word[k]).
-static const uint32_t JLIBC_TWO_OVER_PI[153] = {
+static const uint32_t JLIBC_TWO_OVER_PI[40] = {
     0xA2F9836EU, 0x4E441529U, 0xFC2757D1U, 0xF534DDC0U, 0xDB629599U, 0x3C439041U,
     0xFE5163ABU, 0xDEBBC561U, 0xB7246E3AU, 0x424DD2E0U, 0x06492EEAU, 0x09D1921CU,
     0xFE1DEB1CU, 0xB129A73EU, 0xE88235F5U, 0x2EBB4484U, 0xE99C7026U, 0xB45F7E41U,
     0x3991D639U, 0x835339F4U, 0x9C845F8BU, 0xBDF9283BU, 0x1FF897FFU, 0xDE05980FU,
     0xEF2F118BU, 0x5A0A6D1FU, 0x6D367ECFU, 0x27CB09B7U, 0x4F463F66U, 0x9E5FEA2DU,
     0x7527BAC7U, 0xEBE5F17BU, 0x3D0739F7U, 0x8A5292EAU, 0x6BFB5FB1U, 0x1F8D5D08U,
-    0x56033046U, 0xFC7B6BABU, 0xF0CFBC20U, 0x9AF4361DU, 0xA9E39161U, 0x5EE61B08U,
-    0x6599855FU, 0x14A06840U, 0x8DFFD880U, 0x4D732731U, 0x06061556U, 0xCA73A8C9U,
-    0x60E27BC0U, 0x8C6B47C4U, 0x19C367CDU, 0xDCE8092AU, 0x8359C476U, 0x8B961CA6U,
-    0xDDAF44D1U, 0x5719053EU, 0xA5FF0705U, 0x3F7E33E8U, 0x32C2DE4FU, 0x98327DBBU,
-    0xC33D26EFU, 0x6BAFAEF2U, 0xFCDDAF9EU, 0x4ED6D593U, 0x568984AEU, 0xAEE9E484U,
-    0x6EC4B9FDU, 0x490E7487U, 0x56F104A2U, 0xDD10B561U, 0x2E3A5EF8U, 0x380EE57EU,
-    0x1D6C85F3U, 0xC96CED92U, 0x848B7534U, 0x1A7ABD72U, 0x2238A9F1U, 0x58EE5766U,
-    0xB7923EB9U, 0xB71442A3U, 0xF9811140U, 0x785B0487U, 0x92FBB90FU, 0x379E77A0U,
-    0xF593C27EU, 0xC34EF73AU, 0x60EF442EU, 0x15F6A66CU, 0x5F7C5BDCU, 0xBDF63A09U,
-    0x4F4F343EU, 0x626A01AEU, 0x8A955BDDU, 0x9FDA62BBU, 0xA0662D30U, 0x83830361U,
-    0xC2F1B4D9U, 0xFA43A851U, 0xFA3E3117U, 0xEAE2636CU, 0x3C814684U, 0x85F7C86EU,
-    0xA6F5B676U, 0xB2B229B5U, 0xB2363FBAU, 0x4DC1BD51U, 0x1461E600U, 0x7495FE58U,
-    0x6178041AU, 0x2E9C8FA3U, 0x76E4E740U, 0x70F58B30U, 0xE0783A22U, 0xD582E724U,
-    0x653CB1CBU, 0xD41A8456U, 0xA6558BDDU, 0xFB8A7E51U, 0x3E00CAAEU, 0x7A94DD16U,
-    0x0A87EE22U, 0x8FDA8CA6U, 0x0A1E016AU, 0xEDD08C67U, 0xE14F45D2U, 0x8B660CF0U,
-    0xA0396B29U, 0x0B3BDD3AU, 0xAF7A2E16U, 0x45A3B620U, 0x91392957U, 0xE2EDFE38U,
-    0xC68152D1U, 0xE9067A67U, 0x7BBF6449U, 0xDFB5AF9AU, 0xC3908D3DU, 0xA8993AD1U,
-    0x966465D4U, 0x06CEF737U, 0xC1B707CDU, 0x7226F945U, 0x4B1CD3B7U, 0xAD6BE282U,
-    0xC625E703U, 0xBCF7DB6EU, 0x0CBAE4BFU, 0x82CE6B26U, 0x8AEA7681U, 0xF63073A7U,
-    0xFEBCF5B1U, 0x257A6DF5U, 0x73651594U
+    0x56033046U, 0xFC7B6BABU, 0xF0CFBC20U, 0x9AF4361DU,
 };
 
-// Multiplies |x| by the relevant slice of 2/pi using a 64-bit fixed-point
-// accumulator around the binary point, returning quadrant mod 4 and (y_hi, y_lo).
+// Read 32 consecutive bits from a little-endian product.
+static uint32_t product_word(const uint32_t* words, unsigned bit) {
+    unsigned i = bit / 32;
+    uint64_t pair = words[i] | ((uint64_t)words[i + 1] << 32);
+    return (uint32_t)(pair >> (bit % 32));
+}
+
+// Multiply the 53-bit significand by floor((2/pi) * 2^1280). Even at
+// DBL_MAX the omitted tail contributes less than 2^-256 to the quotient.
 static int jlibc_rem_pio2_large(double x, double* y_hi, double* y_lo) {
-    double   ax   = jlibc_fabs_f64(x);
-    uint64_t ux   = jlibc_f64_to_u64(ax);
-    int      e0   = (int)((ux >> 52) & 0x7FFU) - 1023;
-    uint64_t mant = (1ULL << 52) | (ux & 0x000FFFFFFFFFFFFFULL);
-
-    // ax = mant * 2^(e0 - 52). We want the word index jx such that
-    // JLIBC_TWO_OVER_PI[jx] aligns near bit 0 of the integer part of ax*(2/pi).
-    int jx = (e0 - 24) / 32;
-    if (jx < 0) {
-        jx = 0;
-    }
-    if (jx > 144) {
-        jx = 144;
-    }
-
-    // Accumulate product words in a 64-bit fixed-point window:
-    // acc[0] = integer part mod 2^32 (at bit 0 of q),
-    // acc[1..5] = fractional 32-bit words (2^-32 .. 2^-160).
-    uint64_t acc[6] = { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL };
-    uint32_t m0 = (uint32_t)(mant & 0xFFFFFFFFU);
-    uint32_t m1 = (uint32_t)(mant >> 32);
-
-    // Base bit position of (JLIBC_TWO_OVER_PI[w] * 2^(-32*(w+1))) * (mant * 2^(e0 - 52))
-    // relative to the binary point (bit 0 = integer part).
-    int base_exp = e0 - 52 - 32;
-    for (int i = 0; i < 9 && (jx + i) < 153; ++i) {
-        int w = jx + i;
-        uint64_t tw = (uint64_t)JLIBC_TWO_OVER_PI[w];
-        if (tw == 0ULL) {
-            continue;
+    uint64_t u = jlibc_f64_to_u64(jlibc_fabs_f64(x));
+    uint64_t mant = (u & 0x000FFFFFFFFFFFFFULL) | (1ULL << 52);
+    unsigned point = 1280 + 52 + 1023 - (unsigned)(u >> 52);
+    uint32_t product[42] = {0};
+    for (unsigned j = 0; j < 2; ++j) {
+        uint64_t m = (uint32_t)(mant >> (32 * j));
+        uint64_t carry = 0;
+        for (unsigned i = 0; i < 40; ++i) {
+            uint64_t v = m * JLIBC_TWO_OVER_PI[39 - i] + product[i + j] + carry;
+            product[i + j] = (uint32_t)v;
+            carry = v >> 32;
         }
-        int bit_pos = base_exp - 32 * w;
-        int parts[2] = { bit_pos, bit_pos + 32 };
-        uint64_t vals[2] = { tw * (uint64_t)m0, tw * (uint64_t)m1 };
-        for (int p = 0; p < 2; ++p) {
-            uint64_t v = vals[p];
-            if (v == 0ULL) {
-                continue;
-            }
-            int bp = parts[p];
-            int slot = (-bp) >> 5;
-            int shift = (-bp) & 31;
-            if (slot >= -1 && slot <= 5) {
-                uint64_t hi = v >> shift;
-                uint64_t lo = (shift == 0) ? 0ULL : (v << (64 - shift));
-                if (slot >= 0 && slot <= 5) {
-                    acc[slot] += (hi & 0xFFFFFFFFULL);
-                }
-                if (slot - 1 >= 0 && slot - 1 <= 5) {
-                    acc[slot - 1] += (hi >> 32);
-                }
-                if (slot + 1 >= 0 && slot + 1 <= 5) {
-                    acc[slot + 1] += (lo >> 32);
-                }
-            }
-        }
+        product[40 + j] = (uint32_t)carry;
     }
 
-    // Propagate carries from acc[5] up to acc[0].
-    for (int i = 5; i >= 1; --i) {
-        acc[i - 1] += acc[i] >> 32;
-        acc[i] &= 0xFFFFFFFFULL;
+    // Only the low two integer bits matter. Complement *before* converting
+    // to double when rounding up, so a fraction close to 1 retains its tail.
+    int quad = (int)(product_word(product, point - 30) >> 30);
+    int up = (int)(product_word(product, point - 32) >> 31);
+    quad = (quad + up) & 3;
+    uint32_t mask = up ? UINT32_MAX : 0;
+    double f = 0.0, tail = 0.0;
+    for (unsigned k = 6; k > 0; --k) {
+        double chunk = (double)(product_word(product, point - 32 * k) ^ mask);
+        double err;
+        f = jlibc_two_sum(chunk, f * 0x1p-32, &err);
+        tail = tail * 0x1p-32 + err;
     }
-    uint32_t q_int = (uint32_t)(acc[0] & 0xFFFFFFFFULL);
-    int quad = (int)(q_int & 3U);
-
-    // Reconstruct fraction in [0, 1).
-    double frac = (double)acc[1] * 0x1.0p-32 +
-                  (double)acc[2] * 0x1.0p-64 +
-                  (double)acc[3] * 0x1.0p-96 +
-                  (double)acc[4] * 0x1.0p-128;
-
-    int neg = 0;
-    if (frac > 0.5) {
-        frac = 1.0 - frac;
-        quad = (quad + 1) & 3;
-        neg  = 1;
+    f *= 0x1p-32;
+    tail *= 0x1p-32;
+    double err;
+    double hi = jlibc_two_prod(f, JLIBC_PIO2_HI, &err);
+    double lo = err + (f * JLIBC_PIO2_LO + tail * JLIBC_PIO2_HI);
+    hi = jlibc_two_sum(hi, lo, &lo);
+    if (up != !!signbit(x)) {
+        hi = -hi;
+        lo = -lo;
     }
-
-    double p_err;
-    double p_hi = jlibc_two_prod(frac, JLIBC_PIO2_HI, &p_err);
-    double p_lo = p_err + frac * JLIBC_PIO2_LO;
-    double r_hi = jlibc_two_sum(p_hi, p_lo, &p_err);
-    double r_lo = p_err;
-
-    if (neg) {
-        r_hi = -r_hi;
-        r_lo = -r_lo;
-    }
-    if (signbit(x)) {
-        r_hi = -r_hi;
-        r_lo = -r_lo;
-        quad = (-quad) & 3;
-    }
-    *y_hi = r_hi;
-    *y_lo = r_lo;
-    return quad & 3;
+    *y_hi = hi;
+    *y_lo = lo;
+    return signbit(x) ? (-quad & 3) : quad;
 }
 
 // Reduces any finite x modulo pi/2 into y_hi + y_lo in ~[-pi/4, pi/4].
@@ -217,6 +149,29 @@ static double jlibc_k_cos(double x, double y) {
     double hz = 0.5 * z;
     double w  = 1.0 - hz;
     return w + (((1.0 - w) - hz) + (z * r - x * y));
+}
+
+// Evaluate x - pi/4 for Bessel functions with one reduction, even when
+// the spacing of doubles near x is much larger than the phase offset.
+void __jlibc_bessel_phase(double x, double* s, double* c) {
+    double hi, lo, err;
+    int q = jlibc_rem_pio2(x, &hi, &lo);
+    if (hi < 0.0) {
+        hi = jlibc_two_sum(hi, JLIBC_PIO4_HI, &err);
+        lo += err + JLIBC_PIO4_LO;
+        q = (q + 3) & 3;
+    } else {
+        hi = jlibc_two_sum(hi, -JLIBC_PIO4_HI, &err);
+        lo += err - JLIBC_PIO4_LO;
+    }
+    hi = jlibc_two_sum(hi, lo, &lo);
+    double a = jlibc_k_sin(hi, lo), b = jlibc_k_cos(hi, lo);
+    *s = (q & 1) ? b : a;
+    *c = (q & 1) ? -a : b;
+    if (q & 2) {
+        *s = -*s;
+        *c = -*c;
+    }
 }
 
 static double jlibc_atan_unit(double t) {

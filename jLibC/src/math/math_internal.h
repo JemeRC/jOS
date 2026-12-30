@@ -16,6 +16,17 @@
 #include <math.h>
 #include <stdint.h>
 
+void __jlibc_bessel_phase(double x, double* s, double* c);
+
+static inline double jlibc_poly(const double* c, unsigned count, double t) {
+    double y = c[0];
+    for (unsigned i = 1; i < count; ++i)
+        y = y * t + c[i];
+    return y;
+}
+
+#define JLIBC_POLY(c, t) jlibc_poly((c), sizeof(c) / sizeof((c)[0]), (t))
+
 // ==============================================================================
 // 0. EXACT SPLIT CONSTANTS (IEEE 754 BINARY64)
 // ==============================================================================
@@ -204,15 +215,15 @@ static inline double jlibc_exp_poly_f64(double r) {
 // Computes sqrt(x) for finite x > 0 without referencing external sqrt().
 static inline double jlibc_sqrt_pos(double x) {
 #if defined(__x86_64__)
-    __asm__("sqrtsd %0, %0" : "+x"(x));
+    __asm__ volatile("sqrtsd %0, %0" : "+x"(x));
     return x;
 #elif defined(__aarch64__)
     double r;
-    __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
+    __asm__ volatile("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
     return r;
 #elif defined(__riscv) && defined(__riscv_flen) && (__riscv_flen >= 64)
     double r;
-    __asm__("fsqrt.d %0, %1" : "=f"(r) : "f"(x));
+    __asm__ volatile("fsqrt.d %0, %1" : "=f"(r) : "f"(x));
     return r;
 #else
     // Portable Newton-Raphson fallback with exact exponent halving.

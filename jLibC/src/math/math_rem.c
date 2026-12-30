@@ -26,6 +26,7 @@ static double jlibc_fmod_core_f64(double ax, double ay, uint32_t* q_lo) {
 
     // Normalize x if subnormal.
     if (ex == 0) {
+        ex = 1;  // Subnormals share the minimum normal exponent.
         while ((mx & (1ULL << 52)) == 0ULL) {
             mx <<= 1;
             --ex;
@@ -34,6 +35,7 @@ static double jlibc_fmod_core_f64(double ax, double ay, uint32_t* q_lo) {
     }
     // Normalize y if subnormal.
     if (ey == 0) {
+        ey = 1;  // Subnormals share the minimum normal exponent.
         while ((my & (1ULL << 52)) == 0ULL) {
             my <<= 1;
             --ey;
@@ -168,8 +170,9 @@ double remquo(double x, double y, int* quo) {
 
     // Adjust from truncated remainder [0, ay) to nearest-even remainder
     // in [-ay/2, +ay/2].
-    double half_ay = 0.5 * ay;
-    if (r > half_ay || (r == half_ay && (q & 1U) != 0U)) {
+    // Avoid rounding half an odd subnormal divisor.
+    double complement = ay - r;
+    if (r > complement || (r == complement && (q & 1U) != 0U)) {
         r -= ay;
         q = (q + 1U) & 7U;
     }

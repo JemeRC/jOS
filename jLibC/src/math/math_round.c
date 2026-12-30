@@ -248,28 +248,24 @@ long long int llrintl(long double x) {
 // 4. ROUND HALF AWAY FROM ZERO (round, lround, llround)
 // ==============================================================================
 
+// Add half an integer unit directly to the magnitude bits, then clear the
+// fraction. This avoids rounding the predecessor of 0.5 up to a false tie.
 double round(double x) {
-    if (isnan(x) || isinf(x) || x == 0.0) {
-        return x;
-    }
-    double ax = jlibc_fabs_f64(x);
-    if (ax >= 0x1.0p+52) {
-        return x;  // Already an integer.
-    }
-    double r = floor(ax + 0.5);
-    return jlibc_copysign_f64(r, x);
+    uint64_t bits = jlibc_f64_to_u64(x);
+    unsigned e = (unsigned)(bits >> 52) & 0x7ffU;
+    if (e >= 1023 + 52) return x;
+    if (e < 1023) return jlibc_copysign_f64(e == 1022 ? 1.0 : 0.0, x);
+    uint64_t unit = 1ULL << (1023 + 52 - e);
+    return jlibc_u64_to_f64((bits + (unit >> 1)) & ~(unit - 1));
 }
 
 float roundf(float x) {
-    if (isnan(x) || isinf(x) || x == 0.0f) {
-        return x;
-    }
-    float ax = jlibc_u32_to_f32(jlibc_f32_to_u32(x) & 0x7FFFFFFFU);
-    if (ax >= 0x1.0p+23f) {
-        return x;
-    }
-    float r = floorf(ax + 0.5f);
-    return jlibc_copysign_f32(r, x);
+    uint32_t bits = jlibc_f32_to_u32(x);
+    unsigned e = (bits >> 23) & 0xffU;
+    if (e >= 127 + 23) return x;
+    if (e < 127) return jlibc_copysign_f32(e == 126 ? 1.0f : 0.0f, x);
+    uint32_t unit = 1U << (127 + 23 - e);
+    return jlibc_u32_to_f32((bits + (unit >> 1)) & ~(unit - 1));
 }
 
 long double roundl(long double x) {

@@ -159,15 +159,15 @@ double fma(double x, double y, double z) {
 
 #if defined(__FMA__) && defined(__x86_64__)
     double r;
-    __asm__("vfmadd213sd %2, %1, %0" : "=x"(r) : "x"(y), "x"(z), "0"(x));
+    __asm__ volatile("vfmadd213sd %2, %1, %0" : "=x"(r) : "x"(y), "x"(z), "0"(x));
     return r;
 #elif defined(__ARM_FEATURE_FMA) && defined(__aarch64__)
     double r;
-    __asm__("fmadd %d0, %d1, %d2, %d3" : "=w"(r) : "w"(x), "w"(y), "w"(z));
+    __asm__ volatile("fmadd %d0, %d1, %d2, %d3" : "=w"(r) : "w"(x), "w"(y), "w"(z));
     return r;
 #elif defined(__riscv) && defined(__riscv_flen) && (__riscv_flen >= 64)
     double r;
-    __asm__("fmadd.d %0, %1, %2, %3" : "=f"(r) : "f"(x), "f"(y), "f"(z));
+    __asm__ volatile("fmadd.d %0, %1, %2, %3" : "=f"(r) : "f"(x), "f"(y), "f"(z));
     return r;
 #else
     // Portable error-free transformation fallback using TwoProd + TwoSum.

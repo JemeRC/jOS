@@ -95,7 +95,8 @@ help:
 	@echo "  make ARCH=<arch>  - Build a single arch (x86_64, aarch64, riscv64)"
 	@echo ""
 	@echo "Test Targets:"
-	@echo "  make test         - Build and run host unit tests (ASan + UBSan)"
+	@echo "  make test         - Host unit tests (ASan + UBSan) and math-bench"
+	@echo "  make math-bench   - Compare math results and timings with host libm"
 	@echo ""
 	@echo "Utility Targets:"
 	@echo "  make clean        - Remove the build directory ($(BUILD_DIR))"
@@ -151,15 +152,25 @@ LIB_X86_64      = $(BUILD_DIR)/x86_64/libc.a
 LIB_AA64        = $(BUILD_DIR)/aarch64/libc.a
 LIB_RISCV64     = $(BUILD_DIR)/riscv64/libc.a
 
-LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS)) \
+# x86_64 and AArch64 soft profiles prohibit floating-point registers.
+# RV64 without D also needs compiler helpers for binary64 operations.
+MATH_SRC_DIR = $(SOURCE_DIR)/math
+MATH_SRCS = $(wildcard $(MATH_SRC_DIR)/*.c)
+NATIVE_MATH = $(if $(filter hard single,$(USER_FP)),$(MATH_SRCS))
+RV_MATH = $(if $(filter hard,$(USER_FP)),$(MATH_SRCS))
+
+LIB_OBJS_X86_64  = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_SRCS) $(NATIVE_MATH)) \
                    $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/x86_64/%.o,$(JLIBC_ASM_X86_64))
-LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS)) \
+LIB_OBJS_AA64    = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_SRCS) $(NATIVE_MATH)) \
                    $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/aarch64/%.o,$(JLIBC_ASM_AA64))
-LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS)) \
+LIB_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/%.c,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_SRCS) $(RV_MATH)) \
                    $(patsubst $(SOURCE_DIR)/%.S,$(BUILD_DIR)/riscv64/%.o,$(JLIBC_ASM_RISCV64))
 
 # Changes to shared compiler settings must also rebuild existing objects.
 $(LIB_OBJS_X86_64) $(LIB_OBJS_AA64) $(LIB_OBJS_RISCV64): Makefile $(USER_SRC)/arch.mk
+$(LIB_OBJS_X86_64): $(BUILD_DIR)/x86_64/$(FP_STAMP)
+$(LIB_OBJS_AA64): $(BUILD_DIR)/aarch64/$(FP_STAMP)
+$(LIB_OBJS_RISCV64): $(BUILD_DIR)/riscv64/$(FP_STAMP)
 
 # --- x86_64 ---
 x86_64: $(LIB_X86_64)
@@ -231,7 +242,7 @@ HOST_TEST_BIN        = $(HOST_TEST_DIR)/run_tests
 $(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ): Makefile
 
 # Use the host ABI for setjmp even when ARCH selects a cross target.
-test: $(HOST_TEST_BIN)
+test: $(HOST_TEST_BIN) math-bench
 	@$(HOST_TEST_BIN)
 
 $(HOST_TEST_DIR)/%.o: $(SOURCE_DIR)/%.c
@@ -265,20 +276,14 @@ $(HOST_TEST_BIN): $(HOST_TEST_OBJS) $(HOST_TEST_RUNNER_OBJ)
 # ==============================================================================
 clean:
 	@rm -rf $(BUILD_DIR)
-<<<<<<< Updated upstream
-	@echo "> Removed Build Directory"
-=======
 	@echo "> Removed Build Directory"
 
-
-MATH_SRC_DIR     = $(SOURCE_DIR)/math
-MATH_SRCS        = $(wildcard $(MATH_SRC_DIR)/*.c)
 MATH_BENCH_DIR   = $(BUILD_DIR)/math-bench/$(HOST_ARCH)
 MATH_BENCH_OBJS  = $(patsubst $(MATH_SRC_DIR)/%.c,$(MATH_BENCH_DIR)/%.o,$(MATH_SRCS))
 MATH_BENCH_BIN   = $(MATH_BENCH_DIR)/math_bench
 
 MATH_RENAME_DEFS = \
-	-Dsin=jlibc_sin -Dcos=jlibc_cos -Dtan=jlibc_tan \
+	-Dsigngam=jlibc_signgam -Droundf=jlibc_roundf -Dsin=jlibc_sin -Dcos=jlibc_cos -Dtan=jlibc_tan \
 	-Dasin=jlibc_asin -Dacos=jlibc_acos -Datan=jlibc_atan -Datan2=jlibc_atan2 \
 	-Dsinh=jlibc_sinh -Dcosh=jlibc_cosh -Dtanh=jlibc_tanh \
 	-Dasinh=jlibc_asinh -Dacosh=jlibc_acosh -Datanh=jlibc_atanh \
@@ -294,16 +299,16 @@ MATH_RENAME_DEFS = \
 	-Dfdim=jlibc_fdim -Dfmax=jlibc_fmax -Dfmin=jlibc_fmin -Dfma=jlibc_fma \
 	-Dj0=jlibc_j0 -Dj1=jlibc_j1 -Djn=jlibc_jn -Dy0=jlibc_y0 -Dy1=jlibc_y1 -Dyn=jlibc_yn
 
-MATH_BENCH_LIB_FLAGS  = -O2 -ffreestanding -fno-builtin -Wall -Wextra \
+MATH_BENCH_LIB_FLAGS  = -O2 -ffreestanding -fno-builtin -ffp-contract=off -frounding-math -Wall -Wextra -Werror -fvisibility=hidden \
                         -I$(MATH_SRC_DIR) -I$(INCLUDE_DIR) -I$(SOURCE_DIR) $(MATH_RENAME_DEFS)
-MATH_BENCH_LINK_FLAGS = -O2 -Wall -Wextra -I$(MATH_SRC_DIR)
+MATH_BENCH_LINK_FLAGS = -O2 -Wall -Wextra -Werror -fno-builtin
 
 .PHONY: math-bench
 
 math-bench: $(MATH_BENCH_BIN)
 	@$(MATH_BENCH_BIN)
 
-$(MATH_BENCH_DIR)/%.o: $(MATH_SRC_DIR)/%.c
+$(MATH_BENCH_DIR)/%.o: $(MATH_SRC_DIR)/%.c Makefile
 	@mkdir -p $(dir $@)
 	@$(COMPILER) $(MATH_BENCH_LIB_FLAGS) -MMD -MP -MF $(basename $@).d -c $< -o $@
 
@@ -312,4 +317,3 @@ $(MATH_BENCH_BIN): $(TEST_DIR)/math_bench.c $(MATH_BENCH_OBJS)
 	@$(COMPILER) $(MATH_BENCH_LINK_FLAGS) $< $(MATH_BENCH_OBJS) -lm -o $@
 
 -include $(MATH_BENCH_OBJS:.o=.d)
->>>>>>> Stashed changes
