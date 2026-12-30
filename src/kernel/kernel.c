@@ -150,8 +150,6 @@ void _start(BootInfo* boot_info) {
     pmm_init(boot_info);
     print_boot_banner();
     klog_info("boot", "jOS %s (%s)", JOS_VERSION, ARCH_NAME);
-
-    klog_info("boot", "jOS Alpha VI.3.3 preview (%s)",ARCH_NAME);
 #if JOS_DEBUG
     pmm_smoke_test(boot_info);
 #endif
