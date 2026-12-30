@@ -2,7 +2,20 @@
 
 jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha V.2 preview
+## Alpha VI.0 preview
+
+The [kernel foundation](docs/kernel-foundation.md) adds a timestamped log, bounded panic traces, device discovery and a common block interface. During boot, the kernel checks a 16 KiB RAM disk and prints `RAM block smoke test passed`. Try these commands in the user shell.
+
+```sh
+cat /dev/devices
+cat /dev/kmsg | cat
+```
+
+Both files are read-only snapshots. Look for `ram0 driver=ramdisk` on every target. When a supported VirtIO disk is attached, `virtio-blk driver=unbound` means the transport was identified. Disk requests, partitions and persistent storage are still pending. Files in `tmpfs` disappear on reboot.
+
+Run `make check-foundation` with a C11 host compiler for the driver, firmware, block and log tests. `make check-architectures` also attaches a temporary read-only VirtIO disk to each QEMU guest and checks discovery from both shells.
+
+## Application compatibility
 
 We develop common features for all three architectures and isolate CPU-specific behavior under `src/kernel/arch`. The [architecture and ABI guide](docs/architecture.md) describes the design, Linux syscall coverage and release checks.
 
@@ -47,7 +60,7 @@ The kernel manages physical and virtual memory, handles interrupts, schedules ta
 For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b alpha-v.2/executable-formats https://github.com/JemeRC/jOS.git
+git clone -b alpha-vi.0/kernel-foundation https://github.com/JemeRC/jOS.git
 cd jOS
 make run-bios-64
 ```
@@ -113,13 +126,13 @@ Type `exit` or press Ctrl+D on an empty line to leave the initial user shell and
 
 ```text
 jOS:/$ exit
-[INFO] /bin/sh exited (status 0)
-[INFO] Switching to kernel recovery shell
+[... ms] [INFO] [shell] /bin/sh exited (status 0)
+[... ms] [INFO] [shell] Switching to kernel recovery shell
 [OK] jShell ready (type 'help')
 jShell> uname
 ```
 
-Use `mem`, `heap`, `ps` or `uptime` for diagnostics. Run `spawn 2` and then `ps` to inspect the two demo workers before they finish. Reboot to start a fresh user session.
+Use `devices` to inspect driver bindings and `dmesg warn` to see warnings and more severe events. `dmesg` prints every retained level. Use `mem`, `heap`, `ps` or `uptime` for diagnostics. Run `spawn 2` and then `ps` to inspect the two demo workers before they finish. Reboot to start a fresh user session.
 
 Use the serial terminal on all targets. The x86-64 kernel also accepts PS/2 keyboard input in the QEMU window.
 
@@ -168,7 +181,7 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 ## From bootloader to shell
 
 1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
-2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts, timers and scheduler.
+2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts and timers. [Driver initialization](src/kernel/drivers/core/init.c) runs before the scheduler starts.
 3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. The running system stores files in RAM. Changes disappear on reboot.
 4. The kernel installs six native programs, a Linux probe and a Windows probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
 5. After initializing input, the boot task starts `/bin/sh` and waits for it. The shell waits for foreground commands and checks background jobs with `SYS_WAIT_NOHANG`. The recovery console uses the boot task's stack, so starting it requires no new task allocation.

@@ -405,6 +405,12 @@ static int vfs_open_node(const char* norm, UINT32 flags, VfsNode** out) {
             mutex_unlock(&g_vfs_lock);
             return VFS_ERR_ISDIR;
         }
+        if (node->type == VFS_NODE_FILE && (flags & VFS_O_WRONLY) &&
+            (!node->ops || !node->ops->write)) {
+            vfs_node_unref(node);
+            mutex_unlock(&g_vfs_lock);
+            return VFS_ERR_ACCESS;
+        }
         if ((flags & VFS_O_TRUNC) != 0U && node->type == VFS_NODE_FILE) {
             if (!node->ops || !node->ops->truncate) {
                 vfs_node_unref(node);

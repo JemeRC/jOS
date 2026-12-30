@@ -18,18 +18,11 @@
 #include <sched/task.h>
 #include <lib/console.h>
 #include <lib/kprintf.h>
+#include <lib/klog.h>
+#include <drivers/core/device.h>
 #include <lib/string.h>
 #include <lib/panic.h>
 
-#if defined(__aarch64__)
-    #define ARCH_NAME "aarch64"
-#elif defined(__x86_64__)
-    #define ARCH_NAME "x86_64"
-#elif defined(__riscv) || defined(__riscv__)
-    #define ARCH_NAME "riscv64"
-#else
-    #define ARCH_NAME "unknown"
-#endif
 
 #define KSH_LINE_MAX 128U
 #define KSH_MAX_ARGS 16U
@@ -80,6 +73,8 @@ static void demo_worker(void* arg) {
 static void cmd_help(void) {
     kprintf("jOS jShell commands:\n");
     kprintf("  help          Show this command list\n");
+    kprintf("  devices       Show registered devices and bound drivers\n");
+    kprintf("  dmesg [level] Show logs from debug, info, warn, error or fatal\n");
     kprintf("  uname         Show kernel architecture\n");
     kprintf("  echo <text>   Print text back to the console\n");
     kprintf("  uptime        Show monotonic uptime, ticks, and timer freq\n");
@@ -99,6 +94,16 @@ static void jShell_dispatch(UINT32 argc, char* argv[]) {
 
     if (strcmp(cmd, "help") == 0) {
         cmd_help();
+    } else if (strcmp(cmd, "devices") == 0) {
+        devices_dump();
+    } else if (strcmp(cmd, "dmesg") == 0) {
+        static const char* const levels[] = { "debug", "info", "warn", "error", "fatal" };
+        UINT32 level = 0;
+        if (argc > 1)
+            while (level < LOG_LEVELS && strcmp(argv[1], levels[level])) level++;
+        if (level == LOG_LEVELS || argc > 2)
+            kprintf("Usage: dmesg [debug|info|warn|error|fatal]\n");
+        else klog_dump((LogLevel)level, KLOG_RECORDS);
     } else if (strcmp(cmd, "uname") == 0 || strcmp(cmd, "version") == 0) {
         kprintf("jOS (%s) - preemptive kernel shell\n", ARCH_NAME);
     } else if (strcmp(cmd, "echo") == 0) {

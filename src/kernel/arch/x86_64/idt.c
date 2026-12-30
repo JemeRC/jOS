@@ -13,6 +13,7 @@
 #include <arch/irq.h>
 #include <arch/user_abi.h>
 #include <lib/kprintf.h>
+#include <lib/klog.h>
 #include <lib/panic.h>
 #include <sched/task.h>
 #include <syscall/syscall.h>
@@ -185,7 +186,7 @@ void x86_64_exception_dispatch(InterruptFrame* f) {
         const char* tname = cur ? cur->name : "user";
         UINT32 tid = cur ? cur->id : 0U;
         UINT64 cr2 = (f->vector == 14ULL) ? read_cr2() : 0ULL;
-        kprintf("[USER FAULT] x86_64 pid=%u name='%s' vec=%llu (%s) "
+        klog_warn("trap", "[USER FAULT] x86_64 pid=%u name='%s' vec=%llu (%s) "
                 "rip=0x%016llx err=0x%llx cr2=0x%016llx -> killed\n",
                 tid, tname,
                 (unsigned long long)f->vector,

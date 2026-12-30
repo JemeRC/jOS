@@ -3,7 +3,7 @@
 // jOS Kernel Formatted Output Implementation
 // Target:      Architecture-agnostic (Kernel)
 // Description: Minimal, zero-allocation implementation of kvprintf() and kprintf()
-//              writing straight to console_putc(). Uses small stack buffers so
+//              targeting a console or a bounded buffer. Uses small stack buffers so
 //              formatted logging works before any kernel heap exists.
 // ==============================================================================
 
@@ -20,16 +20,32 @@
 // into a 32-byte stack buffer (enough for any 64-bit integer in base 10 or 16),
 // then emitted in reverse order so the number prints normally left-to-right.
 
+typedef struct {
+    char* buf;
+    size_t capacity;
+    size_t used;
+} Output;
+
+// A null sink selects the console. A buffer always reserves space for NUL.
+static void emit(Output* out, char c) {
+    if (!out) console_putc(c);
+    else if (out->used + 1 < out->capacity) out->buf[out->used++] = c;
+}
+
+static void emit_string(Output* out, const char* s) {
+    while (*s) emit(out, *s++);
+}
+
 // Emits 'count' copies of a padding character ('0' or ' ') before a value.
-static void print_padding(char pad_char, UINT32 count) {
+static void print_padding(Output* out, char pad_char, UINT32 count) {
     while (count--) {
-        console_putc(pad_char);
+        emit(out, pad_char);
     }
 }
 
 // Formats an unsigned 64-bit integer in the given base (10 or 16), optionally
 // left-padded with spaces or zeros to reach the requested minimum width.
-static void print_unsigned(UINT64 val, UINT32 base, int uppercase, UINT32 width, int pad_zero) {
+static void print_unsigned(Output* out, UINT64 val, UINT32 base, int uppercase, UINT32 width, int pad_zero) {
     const char* digits = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
     char buf[32];
     UINT32 len = 0;
@@ -46,16 +62,16 @@ static void print_unsigned(UINT64 val, UINT32 base, int uppercase, UINT32 width,
 
     // Pad on the left before printing digits in reverse (most-significant first).
     if (width > len) {
-        print_padding(pad_zero ? '0' : ' ', width - len);
+        print_padding(out, pad_zero ? '0' : ' ', width - len);
     }
     while (len > 0) {
-        console_putc(buf[--len]);
+        emit(out, buf[--len]);
     }
 }
 
 // Formats a signed 64-bit integer in base 10, handling negative signs cleanly
 // for both zero-padding ("-0042") and space-padding ("  -42").
-static void print_signed(long long val, UINT32 width, int pad_zero) {
+static void print_signed(Output* out, long long val, UINT32 width, int pad_zero) {
     if (val < 0) {
         // Compute two's-complement magnitude in unsigned arithmetic to avoid
         // undefined behavior when negating INT64_MIN (-9223372036854775808).
@@ -63,8 +79,8 @@ static void print_signed(long long val, UINT32 width, int pad_zero) {
 
         // With zero padding, '-' must precede the zeros ("-0005", not "000-5").
         if (pad_zero) {
-            console_putc('-');
-            print_unsigned(uval, 10, 0, (width > 0) ? (width - 1) : 0, 1);
+            emit(out, '-');
+            print_unsigned(out, uval, 10, 0, (width > 0) ? (width - 1) : 0, 1);
             return;
         }
 
@@ -78,16 +94,16 @@ static void print_signed(long long val, UINT32 width, int pad_zero) {
             uval /= 10;
         }
         if (width > (len + 1)) {
-            print_padding(' ', width - (len + 1));
+            print_padding(out, ' ', width - (len + 1));
         }
-        console_putc('-');
+        emit(out, '-');
         while (len > 0) {
-            console_putc(buf[--len]);
+            emit(out, buf[--len]);
         }
         return;
     }
 
-    print_unsigned((UINT64)val, 10, 0, width, pad_zero);
+    print_unsigned(out, (UINT64)val, 10, 0, width, pad_zero);
 }
 
 
@@ -98,17 +114,12 @@ static void print_signed(long long val, UINT32 width, int pad_zero) {
 // Walks the format string character by character, interpreting conversion
 // sequences of the form: %[0][width][l|ll]<specifier>.
 // Supported specifiers: %%, %c, %s, %d, %i, %u, %x, %X, %p.
-// Masks local interrupts for the duration of the call so concurrent tasks
-// cannot interleave formatted output.
-void kvprintf(const char* fmt, va_list ap) {
+static void format(Output* out, const char* fmt, va_list ap) {
     if (!fmt) return;
-
-    UINT64 flags = arch_irq_save();
-
     while (*fmt) {
         // Plain literal characters pass straight through to the console.
         if (*fmt != '%') {
-            console_putc(*fmt++);
+            emit(out, *fmt++);
             continue;
         }
 
@@ -120,7 +131,7 @@ void kvprintf(const char* fmt, va_list ap) {
 
         // Escaped "%%" prints a literal percent sign without consuming an argument.
         if (*fmt == '%') {
-            console_putc('%');
+            emit(out, '%');
             fmt++;
             continue;
         }
@@ -151,18 +162,19 @@ void kvprintf(const char* fmt, va_list ap) {
         }
 
         // Dispatch on the conversion specifier byte.
+        if (!*fmt) break;
         char spec = *fmt++;
         switch (spec) {
             case 'c': {
                 // C default argument promotions widen char to int in variadic calls.
                 char c = (char)va_arg(ap, int);
-                console_putc(c);
+                emit(out, c);
                 break;
             }
             case 's': {
                 // Print a safe marker instead of dereferencing NULL strings.
                 const char* s = va_arg(ap, const char*);
-                console_puts(s ? s : "(null)");
+                emit_string(out, s ? s : "(null)");
                 break;
             }
             case 'd':
@@ -171,7 +183,7 @@ void kvprintf(const char* fmt, va_list ap) {
                 if (length == 2)      v = va_arg(ap, long long);
                 else if (length == 1) v = (long long)va_arg(ap, long);
                 else                  v = (long long)va_arg(ap, int);
-                print_signed(v, width, pad_zero);
+                print_signed(out, v, width, pad_zero);
                 break;
             }
             case 'u': {
@@ -179,7 +191,7 @@ void kvprintf(const char* fmt, va_list ap) {
                 if (length == 2)      v = va_arg(ap, unsigned long long);
                 else if (length == 1) v = (UINT64)va_arg(ap, unsigned long);
                 else                  v = (UINT64)va_arg(ap, unsigned int);
-                print_unsigned(v, 10, 0, width, pad_zero);
+                print_unsigned(out, v, 10, 0, width, pad_zero);
                 break;
             }
             case 'x':
@@ -188,25 +200,45 @@ void kvprintf(const char* fmt, va_list ap) {
                 if (length == 2)      v = va_arg(ap, unsigned long long);
                 else if (length == 1) v = (UINT64)va_arg(ap, unsigned long);
                 else                  v = (UINT64)va_arg(ap, unsigned int);
-                print_unsigned(v, 16, (spec == 'X'), width, pad_zero);
+                print_unsigned(out, v, 16, (spec == 'X'), width, pad_zero);
                 break;
             }
             case 'p': {
                 // Always format 64-bit pointers as fixed-width 0x + 16 hex digits.
                 UINT64 addr = (UINT64)(unsigned long)va_arg(ap, void*);
-                console_puts("0x");
-                print_unsigned(addr, 16, 0, 16, 1);
+                emit_string(out, "0x");
+                print_unsigned(out, addr, 16, 0, 16, 1);
                 break;
             }
             default: {
                 // Echo unrecognized specifiers verbatim so mistakes stand out in logs.
-                console_putc('%');
-                console_putc(spec);
+                emit(out, '%');
+                emit(out, spec);
                 break;
             }
         }
     }
+}
 
+size_t kvformat(char* buf, size_t capacity, const char* fmt, va_list ap) {
+    if (!buf || !capacity) return 0;
+    Output out = { buf, capacity, 0 };
+    format(&out, fmt, ap);
+    buf[out.used] = 0;
+    return out.used;
+}
+
+size_t kformat(char* buf, size_t capacity, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    size_t n = kvformat(buf, capacity, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+void kvprintf(const char* fmt, va_list ap) {
+    UINT64 flags = arch_irq_save();
+    format(0, fmt, ap);
     arch_irq_restore(flags);
 }
 

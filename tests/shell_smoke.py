@@ -6,6 +6,7 @@ import selectors
 import subprocess
 import sys
 import time
+import tempfile
 
 
 def check_console(vm, arch="x86_64"):
@@ -40,6 +41,10 @@ def check_console(vm, arch="x86_64"):
         expect(b"jOS:/$ ", b"CWD smoke test passed", b"Descriptor smoke test passed",
                b"Alpha V user heap and pipe tests passed", b"ELF64 smoke test passed",
                b"jOS user shell (/bin/sh)")
+        command(b"cat /dev/devices", b"ram0 driver=ramdisk", b"virtio-blk driver=unbound",
+                b"pci " if arch == "x86_64" else b"mmio ")
+        command(b"cat /dev/kmsg | cat", b"[block] RAM block smoke test passed",
+                b"VirtIO block candidates=1", b"[vfs] [OK] VFS smoke test passed")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
         command(b"file /dev/console", b"invalid argument")
@@ -124,9 +129,27 @@ def check_console(vm, arch="x86_64"):
         command(b"cd busy", b"not found")
         command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=b"jShell> ")
         command(b"uname", b"preemptive kernel shell", prompt=b"jShell> ")
+        command(b"devices", b"ram0 driver=ramdisk", b"virtio-blk driver=unbound", prompt=b"jShell> ")
+        command(b"dmesg", b"[DEBUG] [driver] Bound ramdisk", prompt=b"jShell> ")
+        filtered = command(b"dmesg info", b"[block] RAM block smoke test passed", prompt=b"jShell> ")
+        if b"[DEBUG]" in filtered:
+            raise RuntimeError("dmesg threshold ignored")
+        command(b"dmesg unknown", b"Usage: dmesg", prompt=b"jShell> ")
+        if os.environ.get("JOS_TEST_PANIC") == "1":
+            command(b"panic vi-test", b"KERNEL PANIC", b"CPU=" + arch.encode(),
+                    b"task=0 (boot)", b"jShell.c:", b"vi-test", b"#0 0x",
+                    b"Recent kernel log:", b"Switching to kernel recovery shell",
+                    prompt=b"System halted.")
 
 
 def main(image, arch="x86_64"):
+    # A disposable read-only disk, independent of the boot image.
+    with tempfile.NamedTemporaryFile() as disk:
+        disk.truncate(1024 * 1024)
+        run_guest(image, arch, disk.name)
+
+
+def run_guest(image, arch, disk):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-no-reboot", "-net", "none", "-snapshot",
@@ -148,6 +171,9 @@ def main(image, arch="x86_64"):
             args += ["-bios", "none"]
     elif arch != "x86_64":
         raise ValueError(f"Unknown architecture {arch}")
+    transport = "virtio-blk-pci" if arch == "x86_64" else "virtio-blk-device"
+    args += ["-drive", f"if=none,id=probe,file={disk},format=raw,readonly=on",
+             "-device", f"{transport},drive=probe"]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
         try:
             check_console(vm, arch)

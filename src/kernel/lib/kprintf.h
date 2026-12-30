@@ -13,6 +13,12 @@
 // Compiler-provided header for variadic arguments (va_list, va_start, va_arg).
 // Unlike libc headers, <stdarg.h> is always available under -ffreestanding.
 #include <stdarg.h>
+#include <stddef.h>
+
+// Return the number of bytes stored, excluding the terminating NUL.
+size_t kvformat(char* buf, size_t capacity, const char* fmt, va_list ap);
+__attribute__((format(printf, 3, 4)))
+size_t kformat(char* buf, size_t capacity, const char* fmt, ...);
 
 
 // ==============================================================================

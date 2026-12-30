@@ -151,6 +151,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     if (stack_size < 4096ULL) {
         stack_size = 4096ULL;
     }
+    if (stack_size > ~0ULL - 15ULL) return -1;
     stack_size = (stack_size + 15ULL) & ~15ULL;
 
     UINT32 slot = SCHED_MAX_TASKS;

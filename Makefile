@@ -121,6 +121,7 @@ help:
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
+	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
 	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
 	@echo "  make check-abi    - Test both Linux syscall tables on the host"
 	@echo "  make check-architectures - Run host ABI and three QEMU serial suites"
@@ -143,6 +144,17 @@ help:
 HOST_CC ?= cc
 .PHONY: check-shell check-architectures check-abi check-exec
 EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
+.PHONY: check-foundation
+check-foundation:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/foundation.c \
+		src/kernel/lib/kprintf.c src/kernel/lib/klog.c \
+		src/kernel/drivers/core/device.c src/kernel/drivers/bus/pci.c src/kernel/drivers/bus/virt_board.c \
+		src/kernel/drivers/bus/firmware.c src/kernel/drivers/virtio/identify.c \
+		src/kernel/drivers/block/block.c src/kernel/drivers/block/ramdisk.c \
+		-o $(BUILD_DIR)/tests/foundation
+	$(BUILD_DIR)/tests/foundation
+
 check-exec:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/exec_formats.c src/kernel/exec/pe_plan.c -o $(BUILD_DIR)/tests/exec-formats
@@ -157,13 +169,13 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 
-check-shell: check-exec bios-64
+check-shell: check-foundation check-exec bios-64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
@@ -176,6 +188,13 @@ run-all: run-efi run-efi-aa64 run-bios-64 run-arm64 run-riscv64
 
 # --- Kernel Source Lists ---
 KERNEL_COMMON_SRCS = \
+	$(SOURCE_DIR)/kernel/lib/klog.c \
+	$(SOURCE_DIR)/kernel/drivers/core/device.c \
+	$(SOURCE_DIR)/kernel/drivers/core/init.c \
+	$(SOURCE_DIR)/kernel/drivers/bus/firmware.c \
+	$(SOURCE_DIR)/kernel/drivers/virtio/identify.c \
+	$(SOURCE_DIR)/kernel/drivers/block/block.c \
+	$(SOURCE_DIR)/kernel/drivers/block/ramdisk.c \
 	$(SOURCE_DIR)/kernel/kernel.c \
 	$(SOURCE_DIR)/kernel/drivers/fb.c \
 	$(SOURCE_DIR)/kernel/drivers/serial.c \
@@ -205,6 +224,8 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/exec/embedded_user.S
 
 KERNEL_ARCH_SRCS_X86_64 = \
+	$(SOURCE_DIR)/kernel/arch/x86_64/pci.c \
+	$(SOURCE_DIR)/kernel/drivers/bus/pci.c \
 	$(SOURCE_DIR)/kernel/arch/x86_64/gdt.c \
 	$(SOURCE_DIR)/kernel/arch/x86_64/idt.c \
 	$(SOURCE_DIR)/kernel/arch/x86_64/isr.S \
@@ -215,6 +236,7 @@ KERNEL_ARCH_SRCS_X86_64 = \
 	$(SOURCE_DIR)/kernel/arch/x86_64/switch.S
 
 KERNEL_ARCH_SRCS_AA64 = \
+	$(SOURCE_DIR)/kernel/drivers/bus/virt_board.c \
 	$(SOURCE_DIR)/kernel/arch/aarch64/vectors.S \
 	$(SOURCE_DIR)/kernel/arch/aarch64/exceptions.c \
 	$(SOURCE_DIR)/kernel/arch/aarch64/gicv2.c \
@@ -225,6 +247,7 @@ KERNEL_ARCH_SRCS_AA64 = \
 	$(SOURCE_DIR)/kernel/arch/aarch64/switch.S
 
 KERNEL_ARCH_SRCS_RISCV64 = \
+	$(SOURCE_DIR)/kernel/drivers/bus/virt_board.c \
 	$(SOURCE_DIR)/kernel/arch/riscv64/trap_entry.S \
 	$(SOURCE_DIR)/kernel/arch/riscv64/trap.c \
 	$(SOURCE_DIR)/kernel/arch/riscv64/timer_riscv64.c \
@@ -255,7 +278,7 @@ $(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64) $(call
 # --- x86_64 ---
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_X86_64) $(COMPILER_FLAGS_KERNEL_X86_64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_x86_64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
@@ -267,7 +290,7 @@ $(BUILD_DIR)/KRNL64.ELF: $(KERNEL_OBJS_X86_64) $(SOURCE_DIR)/kernel/linker_64.ld
 # --- AArch64 ---
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_AA64) $(COMPILER_FLAGS_KERNEL_AA64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_aa64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)
@@ -279,7 +302,7 @@ $(BUILD_DIR)/KRNL64_AA64.ELF: $(KERNEL_OBJS_AA64) $(SOURCE_DIR)/kernel/linker_aa
 # --- RISC-V 64 ---
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
-	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -MMD -MP -MF $(basename $@).d -c $< -o $@
+	@$(COMPILER_KERNEL_RISCV64) $(COMPILER_FLAGS_KERNEL_RISCV64) -fno-omit-frame-pointer -fno-optimize-sibling-calls -MMD -MP -MF $(basename $@).d -c $< -o $@
 
 $(BUILD_DIR)/kobj_riscv64/%.o: $(SOURCE_DIR)/kernel/%.S
 	@mkdir -p $(dir $@)

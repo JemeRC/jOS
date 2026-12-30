@@ -13,6 +13,16 @@
 
 #include <bootinfo.h>
 
+#if defined(__aarch64__)
+#define ARCH_NAME "aarch64"
+#elif defined(__x86_64__)
+#define ARCH_NAME "x86_64"
+#elif defined(__riscv) || defined(__riscv__)
+#define ARCH_NAME "riscv64"
+#else
+#error "Unsupported architecture"
+#endif
+
 
 // ==============================================================================
 // 0. CORE CPU LIFECYCLE AND INTERRUPT CONTROL

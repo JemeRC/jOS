@@ -39,6 +39,8 @@
 #include <lib/panic.h>
 #include <lib/console.h>
 #include <lib/kprintf.h>
+#include <lib/klog.h>
+#include <drivers/core/device.h>
 #include <lib/string.h>
 
 #include <syscall/syscall.h>
@@ -50,16 +52,6 @@
 // 0. ARCHITECTURE IDENTIFICATION, LINKER SYMBOLS & PERSISTENT BOOT STATE
 // ==============================================================================
 
-// Maps compiler-defined target macros to a readable label for the boot banner.
-#if defined(__aarch64__)
-    #define ARCH_NAME "aarch64"
-#elif defined(__x86_64__)
-    #define ARCH_NAME "x86_64"
-#elif defined(__riscv) || defined(__riscv__)
-    #define ARCH_NAME "riscv64"
-#else
-    #error "Unsupported architecture."
-#endif
 
 // Linker-exported section boundaries: _text_start verifies VMM translation
 // against KernelPhysicalBase; _rodata_start verifies .rodata is mapped and is
@@ -187,7 +179,7 @@ static void string_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("\n[OK] String/memory smoke test passed (mem*, str* OK)\n");
+    klog_info("boot", "[OK] String/memory smoke test passed (mem*, str* OK)");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
 
@@ -275,7 +267,7 @@ static void irq_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] IRQ dispatcher smoke test passed (save/restore, register, dispatch, bounds OK)\n");
+    klog_info("irq", "[OK] IRQ dispatcher smoke test passed (save/restore, register, dispatch, bounds OK)");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
 
@@ -290,7 +282,7 @@ static void irq_smoke_test(void) {
 static void kheap_smoke_test(void) {
     kheap_init();
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("\n[OK] KHeap initialized\n");
+    klog_info("heap", "[OK] KHeap initialized");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     kheap_dump_stats();
 
@@ -436,7 +428,7 @@ static void kheap_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] KHeap smoke test passed (align16, realloc, coalesce, grow/shrink OK)\n");
+    klog_info("heap", "[OK] KHeap smoke test passed (align16, realloc, coalesce, grow/shrink OK)");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     kheap_dump_stats();
 }
@@ -448,7 +440,7 @@ static void kheap_smoke_test(void) {
 static void time_smoke_test(UINT64 hhdm_offset) {
     if (!time_init(hhdm_offset, 100U)) {
         console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
-        kprintf("\n[SKIP] Hardware timer backend not yet implemented on %s\n", ARCH_NAME);
+        klog_warn("boot", "[SKIP] Hardware timer backend not yet implemented on %s", ARCH_NAME);
         console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
         return;
     }
@@ -491,7 +483,7 @@ static void time_smoke_test(UINT64 hhdm_offset) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] Timer IRQ smoke test passed (ticks=%llu, irqs=%llu, elapsed=%llu ms, freq=%llu Hz)\n",
+    klog_info("timer", "[OK] Timer IRQ smoke test passed (ticks=%llu, irqs=%llu, elapsed=%llu ms, freq=%llu Hz)",
             (unsigned long long)dt_ticks,
             (unsigned long long)dt_irqs,
             (unsigned long long)dt_ms,
@@ -534,6 +526,8 @@ static void status_worker(void* arg) {
 }
 
 static void join_smoke_test(void) {
+    if (task_create("oversized", status_worker, 0, ~0ULL) >= 0)
+        PANIC("SCHED: oversized kernel stack accepted");
     int stale = -1;
     for (int reverse = 0; reverse < 2; reverse++) {
         char name[] = "status";
@@ -602,7 +596,7 @@ static void sched_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] Scheduler smoke test passed (coop=6/6, pre_a=%llu, pre_b=%llu, switches=%llu)\n",
+    klog_info("sched", "[OK] Scheduler smoke test passed (coop=6/6, pre_a=%llu, pre_b=%llu, switches=%llu)",
             (unsigned long long)g_pre_a,
             (unsigned long long)g_pre_b,
             (unsigned long long)sched_get_total_switches());
@@ -762,7 +756,7 @@ static void sync_smoke_test(UINT64 hhdm_offset) {
     sched_set_quantum(SCHED_DEFAULT_QUANTUM);
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] Sync smoke test passed (mutex=%llu/100, sem=%llu/5, wq=2/2, pmm_safe OK)\n",
+    klog_info("boot", "[OK] Sync smoke test passed (mutex=%llu/100, sem=%llu/5, wq=2/2, pmm_safe OK)",
             (unsigned long long)g_mtx_shared,
             (unsigned long long)g_sem_consumed);
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
@@ -928,7 +922,24 @@ static void vfs_smoke_test(void) {
     vfs_close(f);
     vfs_unlink("/devices");
 
-    // 6. readdir check on /dev (null, zero, console).
+    // 6. Diagnostic snapshots must reject writes and release their storage.
+    UINT64 before_snapshot = kheap_get_used_bytes();
+    if (vfs_open("/dev/kmsg", VFS_O_WRONLY | VFS_O_TRUNC, &f) != VFS_ERR_ACCESS ||
+        vfs_open("/dev/kmsg", VFS_O_RDONLY, &f) != VFS_OK)
+        PANIC("VFS test failed: /dev/kmsg access");
+    char header[8];
+    if (vfs_read(f, header, 1) != 1 || header[0] != '[' ||
+        vfs_read(f, header, 1) != 1 || header[0] == '[')
+        PANIC("VFS test failed: /dev/kmsg offset");
+    vfs_close(f);
+    if (vfs_open("/dev/devices", VFS_O_RDONLY, &f) != VFS_OK ||
+        vfs_read(f, header, 8) != 8 || memcmp(header, "Devices:", 8))
+        PANIC("VFS test failed: /dev/devices");
+    vfs_close(f);
+    if (kheap_get_used_bytes() != before_snapshot)
+        PANIC("VFS test failed: diagnostic snapshot leak");
+
+    // 7. Directory enumeration includes the two snapshots.
     if (vfs_open("/dev", VFS_O_RDONLY, &f) != VFS_OK) {
         PANIC("VFS test failed: open /dev dir failed");
     }
@@ -938,8 +949,8 @@ static void vfs_smoke_test(void) {
         dev_entries++;
     }
     vfs_close(f);
-    if (dev_entries != 3U) {
-        PANIC("VFS test failed: expected 3 /dev entries, got %u", dev_entries);
+    if (dev_entries != 5U) {
+        PANIC("VFS test failed: expected 5 /dev entries, got %u", dev_entries);
     }
 
     if (!kheap_validate()) {
@@ -947,7 +958,7 @@ static void vfs_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] VFS smoke test passed (tmpfs + devfs + refcount/unlink OK)\n");
+    klog_info("vfs", "[OK] VFS smoke test passed (tmpfs + devfs + refcount/unlink OK)");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
 
@@ -989,7 +1000,7 @@ static void cwd_smoke_test(void) {
         syscall_dispatch_kernel(SYS_CHDIR, (UINT64)"../..", 0, 0, 0, 0, 0) != SYS_OK ||
         syscall_dispatch_kernel(SYS_UNLINK, (UINT64)"cwd-test", 0, 0, 0, 0, 0) != SYS_OK)
         PANIC("CWD test: isolation or cleanup failed");
-    kprintf("[OK] CWD smoke test passed\n");
+    klog_info("boot", "[OK] CWD smoke test passed");
 }
 
 // Exercise a real shared open file description, including replacement and
@@ -1021,7 +1032,7 @@ static void descriptor_smoke_test(UINT64 fd, UINT64 size) {
     UINT8 byte = 1;
     if (syscall_dispatch_kernel(SYS_READ, fd, (UINT64)&byte, 1, 0, 0, 0) != 1 || byte)
         PANIC("SYSCALL test: extended bytes must be zero");
-    kprintf("[OK] Descriptor smoke test passed\n");
+    klog_info("boot", "[OK] Descriptor smoke test passed");
 }
 
 static void syscall_test_worker(void* arg) {
@@ -1217,7 +1228,7 @@ static void syscall_smoke_test(UINT64 hhdm_offset) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] Syscall smoke test passed (fds/stdio/IO/MFILE/fault-guard, exit=%d OK)\n",
+    klog_info("syscall", "[OK] Syscall smoke test passed (fds/stdio/IO/MFILE/fault-guard, exit=%d OK)",
             exit_code);
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
@@ -1398,7 +1409,7 @@ static void user_mode_smoke_test(UINT64 hhdm_offset) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] User-mode smoke test passed (hello=%d, roguard=%d, fault=%d OK)\n",
+    klog_info("boot", "[OK] User-mode smoke test passed (hello=%d, roguard=%d, fault=%d OK)",
             rc_hello, rc_ro, rc_fault);
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 }
@@ -1452,13 +1463,13 @@ static int install_user_bins(void) {
     };
     int rc = vfs_mkdir("/bin");
     if (rc != VFS_OK && rc != VFS_ERR_EXIST) {
-        kprintf("[ERR] Cannot create /bin (%d)\n", rc);
+        klog_error("boot", "[ERR] Cannot create /bin (%d)", rc);
         return 0;
     }
     for (UINT32 i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
         rc = install_user_bin(bins[i].path, bins[i].start, bins[i].end);
         if (rc != VFS_OK) {
-            kprintf("[ERR] Cannot install %s (%d)\n", bins[i].path, rc);
+            klog_error("boot", "[ERR] Cannot install %s (%d)", bins[i].path, rc);
             return 0;
         }
     }
@@ -1487,13 +1498,13 @@ static int elf64_smoke_test(void) {
     int tid = -1;
     int rc  = exec_spawn("/bin/hello", "hello", &tid);
     if (rc != EXEC_OK || tid < 0) {
-        kprintf("[ERR] Cannot start hello (%s)\n", exec_strerror(rc));
+        klog_error("boot", "[ERR] Cannot start hello (%s)", exec_strerror(rc));
         return 0;
     }
 
     int exit_code = -1;
     if (!task_join_code(tid, &exit_code) || exit_code != 100) {
-        kprintf("[ERR] hello exited with %d (expected 100)\n", exit_code);
+        klog_error("boot", "[ERR] hello exited with %d (expected 100)", exit_code);
         return 0;
     }
 
@@ -1502,7 +1513,7 @@ static int elf64_smoke_test(void) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] ELF64 smoke test passed (/bin/hello, %llu bytes, exit=%d OK)\n",
+    klog_info("exec", "[OK] ELF64 smoke test passed (/bin/hello, %llu bytes, exit=%d OK)",
             (unsigned long long)elf_size, exit_code);
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     return 1;
@@ -1514,15 +1525,15 @@ static void run_user_shell(void) {
     int tid = -1;
     int rc = exec_spawn("/bin/sh", "sh", &tid);
     if (rc != EXEC_OK) {
-        kprintf("[ERR] Cannot start /bin/sh (%s)\n", exec_strerror(rc));
+        klog_error("shell", "[ERR] Cannot start /bin/sh (%s)", exec_strerror(rc));
         return;
     }
     int status;
     if (!task_join_code(tid, &status)) {
-        kprintf("[ERR] Lost shell task %d\n", tid);
+        klog_error("shell", "[ERR] Lost shell task %d", tid);
         return;
     }
-    kprintf("\n[INFO] /bin/sh exited (status %d)\n", status);
+    klog_info("shell", "/bin/sh exited (status %d)", status);
 }
 
 // ==============================================================================
@@ -1536,7 +1547,7 @@ static void kernel_main(void* arg) {
     BootInfo* bi = (BootInfo*)arg;
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("\n[OK] VMM initialized & switched to guarded kernel stack\n");
+    klog_info("vmm", "[OK] VMM initialized & switched to guarded kernel stack");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     vmm_dump_info();
 
@@ -1590,7 +1601,7 @@ static void kernel_main(void* arg) {
     pmm_free_page(test_phys);
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] VMM smoke test passed (NULL=unmapped, guard=unmapped, dynmap OK)\n");
+    klog_info("vmm", "[OK] VMM smoke test passed (NULL=unmapped, guard=unmapped, dynmap OK)");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
     // 4. Smoke-test freestanding string/memory helpers and IRQ dispatcher.
@@ -1602,6 +1613,9 @@ static void kernel_main(void* arg) {
 
     // 6. Initialize platform interrupt controller + timer and test real IRQs.
     time_smoke_test(bi->HhdmOffset);
+
+    // Probe platform resources before starting tasks. This does no disk I/O.
+    drivers_init(bi);
 
     // 7. Initialize scheduler and smoke-test cooperative + preemptive tasks.
     sched_smoke_test();
@@ -1625,11 +1639,11 @@ static void kernel_main(void* arg) {
     input_init();
     if (!arch_input_init(bi->HhdmOffset)) {
         console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
-        kprintf("[SKIP] Hardware RX input not yet wired on %s\n", ARCH_NAME);
+        klog_warn("boot", "[SKIP] Hardware RX input not yet wired on %s", ARCH_NAME);
         console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     }
     if (user_ready) run_user_shell();
-    kprintf("[INFO] Switching to kernel recovery shell\n");
+    klog_info("shell", "Switching to kernel recovery shell");
     jShell_run();
 
     // Optional manual fault-protection tests (uncomment one at a time):
@@ -1666,7 +1680,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("jOS Kernel Loaded (%s) - Alpha V.2 preview\n", ARCH_NAME);
+    klog_info("boot", "jOS Kernel Loaded (%s) - Alpha VI.0 preview", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 
@@ -1715,7 +1729,7 @@ void _start(BootInfo* boot_info) {
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("\n[OK] PMM initialized\n");
+    klog_info("pmm", "[OK] PMM initialized");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
     pmm_dump_stats();
 
@@ -1770,10 +1784,7 @@ void _start(BootInfo* boot_info) {
     }
 
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("[OK] PMM smoke test passed (p1=0x%016llx, p2=0x%016llx, blk4=0x%016llx)\n",
-            (unsigned long long)p1,
-            (unsigned long long)p2,
-            (unsigned long long)block);
+    klog_info("pmm", "[OK] PMM smoke test passed");
     console_set_color(FB_COLOR_WHITE, FB_COLOR_BLACK);
 
     // Copy BootInfo into permanent kernel .bss, build and activate strict page
