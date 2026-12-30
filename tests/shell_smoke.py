@@ -3,6 +3,7 @@
 import os
 import re
 import selectors
+import shlex
 import subprocess
 import sys
 import time
@@ -191,7 +192,7 @@ def run_guest(image, arch, disk, verify_saved):
         stage = "stage2_aa64.elf" if arm else "stage2_riscv64.elf"
         addr = "0x44000000" if arm else "0x84000000"
         rv_cpu = {"hard": "rv64", "single": "rv64,d=false",
-                  "soft": "rv64,d=false,f=false"}
+                  "soft": "rv64,d=false,f=false,zfa=false"}
         args = [
             "qemu-system-" + arch, "-M", "virt", "-m", "2G",
             "-cpu", "cortex-a53" if arm else rv_cpu[os.environ.get("JOS_RV_FP", "hard")],
@@ -212,16 +213,34 @@ def run_guest(image, arch, disk, verify_saved):
     ro = "on" if verify_saved else "off"
     args += ["-drive", f"if=none,id=probe,file={disk},format=raw,readonly={ro}",
              "-device", f"{transport},drive=probe"]
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
-        try:
-            check_console(vm, arch, verify_saved)
-        finally:
-            vm.terminate()
+    # Some QEMU versions enable Zfa by default. It requires F. Older
+    # versions lack the property entirely, so retry only that specific error.
+    while True:
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as vm:
             try:
-                vm.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                vm.kill()
-                vm.wait()
+                check_console(vm, arch, verify_saved)
+            except Exception as exc:
+                status = vm.poll()
+                errors.seek(0)
+                detail = errors.read().decode(errors="replace").strip()
+                if (arch == "riscv64" and "rv64,d=false,f=false,zfa=false" in args
+                        and ".zfa" in detail and "not found" in detail):
+                    args[args.index("-cpu") + 1] = "rv64,d=false,f=false"
+                    continue
+                message = (f"QEMU failure ({arch}, status={status}): {exc}\n"
+                           f"{shlex.join(args)}\n{detail or 'No QEMU diagnostics'}")
+                print(message, flush=True)
+                raise RuntimeError(message) from exc
+            finally:
+                if vm.poll() is None:
+                    vm.terminate()
+                    try:
+                        vm.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        vm.kill()
+                        vm.wait()
+            break
     print("\nShell smoke test passed")
 
 

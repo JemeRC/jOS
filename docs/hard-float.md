@@ -109,5 +109,5 @@ make check-riscv-fp
    in that test. The register check needs a real jOS trap. A C dispatcher in a
    host simulator can exercise the modes and flags only.
 5. `check-riscv-fp` verifies RV64 ELF flags, then boots the same image on
-   QEMU `rv64`, `rv64,d=false` and `rv64,d=false,f=false` CPUs. Each run
+   QEMU `rv64`, `rv64,d=false` and `rv64,d=false,f=false,zfa=false` CPUs. Each run
    checks the selected profile, the process isolation marker and both shells.
