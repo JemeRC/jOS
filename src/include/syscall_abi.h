@@ -106,6 +106,11 @@ typedef struct SysEnvVar {
 #define SYS_ERR_FAULT        -15
 #define SYS_ERR_PIPE         -16
 #define SYS_ERR_SPIPE        -17
+#define SYS_ERR_ARCH         -18
+#define SYS_ERR_DARWIN       -19
+#define SYS_ERR_INSTALLER    -20
+#define SYS_ERR_WINRT        -21
+#define SYS_ERR_ABI          -22
 
 // Open flags (mirror VFS_O_*).
 #define SYS_O_RDONLY         (1U << 0)

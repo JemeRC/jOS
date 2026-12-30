@@ -1363,7 +1363,7 @@ static int run_user_blob(const char* name, UINT64 hhdm_offset,
         }
     }
 
-    int tid = task_create_user(name, as, UTEST_CODE_VA, UTEST_STACK_TOP, 0ULL, 0);
+    int tid = task_create_user(name, as, UTEST_CODE_VA, UTEST_STACK_TOP, 0ULL, 0, ABI_JOS);
     if (tid < 0) {
         vmm_arch_user_destroy(as);
         PANIC("USER test '%s': task_create_user failed", name);
@@ -1419,6 +1419,7 @@ extern const UINT8 g_sleep_elf_start[];
 extern const UINT8 g_sleep_elf_end[];
 extern const UINT8 g_sh_elf_start[];
 extern const UINT8 g_sh_elf_end[];
+extern const UINT8 g_pe_probe_start[], g_pe_probe_end[];
 extern const UINT8 g_abi_probe_elf_start[], g_abi_probe_elf_end[];
 
 static int install_user_bin(const char* path, const UINT8* start, const UINT8* end) {
@@ -1445,6 +1446,7 @@ static int install_user_bins(void) {
         { "/bin/ls",    g_ls_elf_start,    g_ls_elf_end },
         { "/bin/cat",   g_cat_elf_start,   g_cat_elf_end },
         { "/bin/sleep", g_sleep_elf_start, g_sleep_elf_end },
+        { "/bin/probe.exe", g_pe_probe_start, g_pe_probe_end },
         { "/bin/abi-probe", g_abi_probe_elf_start, g_abi_probe_elf_end },
         { "/bin/sh",    g_sh_elf_start,    g_sh_elf_end },
     };
@@ -1466,26 +1468,26 @@ static int install_user_bins(void) {
 static int elf64_smoke_test(void) {
     UINT64 elf_size = (UINT64)g_hello_elf_end - (UINT64)g_hello_elf_start;
     // Negative parser guard tests (must fail cleanly without leaking pages).
-    Elf64LoadResult bad_res;
+    ExecImage bad_res;
     UINT8 bad_buf[128];
     if (elf_size < sizeof(bad_buf)) return 0;
     memset(bad_buf, 0, sizeof(bad_buf));
-    if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != ELF_ERR_FORMAT) {
+    if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != EXEC_ERR_FORMAT) {
         PANIC("ELF64 test failed: zeroed header was not rejected");
     }
 
     memcpy(bad_buf, g_hello_elf_start, sizeof(bad_buf));
     bad_buf[18] = 0xFFU; // Corrupt e_machine low byte
     bad_buf[19] = 0x00U;
-    if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != ELF_ERR_ARCH) {
+    if (elf64_load_memory(bad_buf, sizeof(bad_buf), &bad_res) != EXEC_ERR_ARCH) {
         PANIC("ELF64 test failed: wrong e_machine was not rejected");
     }
 
     // Load and execute /bin/hello directly from VFS.
     int tid = -1;
-    int rc  = elf64_spawn("/bin/hello", "hello", &tid);
-    if (rc != ELF_OK || tid < 0) {
-        kprintf("[ERR] Cannot start hello (%s)\n", elf64_strerror(rc));
+    int rc  = exec_spawn("/bin/hello", "hello", &tid);
+    if (rc != EXEC_OK || tid < 0) {
+        kprintf("[ERR] Cannot start hello (%s)\n", exec_strerror(rc));
         return 0;
     }
 
@@ -1510,9 +1512,9 @@ static int elf64_smoke_test(void) {
 // the user shell is alive. A user fault exits with status -1 on all targets.
 static void run_user_shell(void) {
     int tid = -1;
-    int rc = elf64_spawn("/bin/sh", "sh", &tid);
-    if (rc != ELF_OK) {
-        kprintf("[ERR] Cannot start /bin/sh (%s)\n", elf64_strerror(rc));
+    int rc = exec_spawn("/bin/sh", "sh", &tid);
+    if (rc != EXEC_OK) {
+        kprintf("[ERR] Cannot start /bin/sh (%s)\n", exec_strerror(rc));
         return;
     }
     int status;
@@ -1617,7 +1619,7 @@ static void kernel_main(void* arg) {
     user_mode_smoke_test(bi->HhdmOffset);
 
     // 12. Prepare the user programs before giving the console to /bin/sh.
-    elf64_init(bi->HhdmOffset);
+    exec_init(bi->HhdmOffset);
     int user_ready = install_user_bins() && elf64_smoke_test();
 
     input_init();
@@ -1664,7 +1666,7 @@ void _start(BootInfo* boot_info) {
 
     // Print banner and key handoff parameters provided by the bootloader.
     console_set_color(FB_COLOR_GREEN, FB_COLOR_BLACK);
-    kprintf("jOS Kernel Loaded (%s) - Alpha V.1 preview\n", ARCH_NAME);
+    kprintf("jOS Kernel Loaded (%s) - Alpha V.2 preview\n", ARCH_NAME);
     console_set_color(FB_COLOR_GRAY, FB_COLOR_BLACK);
     kprintf("----------------------------------------\n");
 

@@ -1,9 +1,10 @@
 #include "sh.h"
+#include <image.h>
 
 const char* const sh_builtins[] = {
     "help", "pid", "exit", "cd", "pwd", "mkdir", "touch", "rm", "rmdir", "cp", "mv",
     "env", "export", "unset", "jobs", "wait", "kill", "ps", "history", "clear",
-    "uname", "uptime", "free", 0
+    "uname", "uptime", "free", "file", 0
 };
 
 static int usage(const char* text) {
@@ -108,8 +109,51 @@ static int environment(int argc, char** argv) {
     return 0;
 }
 
+// Inspect bytes only. A filename extension never selects the execution ABI.
+static int describe_file(const char* path) {
+    static UINT8 head[4096];
+    long fd = sys_open(path, SYS_O_RDONLY);
+    if (fd < 0) return sh_error("file", path, fd);
+    SysStat st;
+    long err = sys_fstat((int)fd, &st);
+    if (err < 0 || st.type != SYS_NODE_FILE) {
+        sys_close((int)fd);
+        return sh_error("file", path, err < 0 ? err : SYS_ERR_INVAL);
+    }
+    long n = sys_read((int)fd, head, sizeof(head));
+    ImageInfo info = image_probe(head, n > 0 ? (UINT64)n : 0);
+    if (info.format == IMAGE_COMPOUND) {
+        UINT64 off = image_directory_offset(head);
+        UINT8 root[128];
+        if (off && sys_seek((int)fd, (long)off, SYS_SEEK_SET) == (long)off &&
+            sys_read((int)fd, root, sizeof(root)) == sizeof(root) && image_installer_root(root))
+            info.format = IMAGE_INSTALLER;
+    }
+    sys_close((int)fd);
+    if (n < 0) return sh_error("file", path, n);
+    u_puts(path);
+    u_puts(": ");
+    switch (info.format) {
+        case IMAGE_ELF64: u_puts("ELF64"); break;
+        case IMAGE_PE64: u_puts("PE32+"); break;
+        case IMAGE_PE32: u_puts("PE32"); break;
+        case IMAGE_MACH64: u_puts("Mach-O 64"); break;
+        case IMAGE_MACH_FAT: u_puts("Mach-O universal"); break;
+        case IMAGE_INSTALLER: u_puts("Windows Installer database (MSI/MSM/PCP)"); break;
+        case IMAGE_COMPOUND: u_puts("compound document"); break;
+        default: u_puts("data");
+    }
+    if (info.cpu == CPU_X64) u_puts(" x86_64");
+    if (info.cpu == CPU_ARM64) u_puts(" aarch64");
+    if (info.cpu == CPU_RV64) u_puts(" riscv64");
+    if (info.cpu == CPU_X86) u_puts(" x86");
+    u_puts("\n");
+    return 0;
+}
+
 int sh_builtin(int argc, char** argv) {
     const char* op = argv[0];
+    if (!u_strcmp(op, "file")) return argc == 2 ? describe_file(argv[1]) : usage("file PATH");
     if (!u_strcmp(op, "cd")) return change_dir(argc, argv);
     if (!u_strcmp(op, "jobs") || !u_strcmp(op, "wait") || !u_strcmp(op, "kill"))
         return sh_jobs(argc, argv);
@@ -141,6 +185,7 @@ int sh_builtin(int argc, char** argv) {
         }
         u_puts("\nprograms: hello echo ls cat sleep sh\n"
                "Use quotes, $NAME, ;, &, |, <, > and >>. Tab completes, arrows edit, Ctrl+C interrupts.\n"
+               "Inspect: file /bin/probe.exe (Windows preview on x86_64 and aarch64)\n"
                "Linux ABI preview: linux /bin/abi-probe\n"
                "Try: echo hello | cat > message; cat < message\n");
     } else if (!u_strcmp(op, "pwd")) {

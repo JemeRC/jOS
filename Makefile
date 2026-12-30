@@ -121,6 +121,7 @@ help:
 	@echo "  make run-efi      - Run UEFI x86_64 in QEMU"
 	@echo "  make run-efi-aa64 - Run UEFI AArch64 in QEMU"
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
+	@echo "  make check-exec   - Test executable formats and Windows runtime on the host"
 	@echo "  make check-abi    - Test both Linux syscall tables on the host"
 	@echo "  make check-architectures - Run host ABI and three QEMU serial suites"
 	@echo "  make check-shell  - Check the user shell and jShell via QEMU serial (Python 3)"
@@ -140,7 +141,15 @@ help:
 	@echo "======================================================================"
 
 HOST_CC ?= cc
-.PHONY: check-shell check-architectures check-abi
+.PHONY: check-shell check-architectures check-abi check-exec
+EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
+check-exec:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/exec_formats.c src/kernel/exec/pe_plan.c -o $(BUILD_DIR)/tests/exec-formats
+	$(BUILD_DIR)/tests/exec-formats
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/winrt.c -o $(BUILD_DIR)/tests/winrt
+	$(BUILD_DIR)/tests/winrt
+
 check-abi:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=1 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-x64
@@ -148,12 +157,14 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-abi bios-64 arm64 riscv64
+check-architectures: check-abi check-exec bios-64 arm64 riscv64
+	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 
-check-shell: bios-64
+check-shell: check-exec bios-64
+	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe
 	python3 tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 
 all: efi efi-aa64 bios-64 arm64 riscv64
@@ -187,6 +198,9 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/fs/devfs.c \
 	$(SOURCE_DIR)/kernel/syscall/linux.c \
 	$(SOURCE_DIR)/kernel/syscall/syscall.c \
+	$(SOURCE_DIR)/kernel/exec/exec.c \
+	$(SOURCE_DIR)/kernel/exec/pe_plan.c \
+	$(SOURCE_DIR)/kernel/exec/pe64.c \
 	$(SOURCE_DIR)/kernel/exec/elf64.c \
 	$(SOURCE_DIR)/kernel/exec/embedded_user.S
 
@@ -231,9 +245,9 @@ KERNEL_OBJS_RISCV64 = $(patsubst $(SOURCE_DIR)/kernel/%.S,$(BUILD_DIR)/kobj_risc
 USER_SRC := user
 OUT_DIR := $(BUILD_DIR)/user
 include user/Makefile
-$(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64)
-$(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64)
-$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64)
+$(BUILD_DIR)/kobj_x86_64/exec/embedded_user.o: $(call user_elfs,x86_64) $(call win_inputs,x86_64)
+$(BUILD_DIR)/kobj_aa64/exec/embedded_user.o: $(call user_elfs,aarch64) $(call win_inputs,aarch64)
+$(BUILD_DIR)/kobj_riscv64/exec/embedded_user.o: $(call user_elfs,riscv64) $(call win_inputs,riscv64)
 
 -include $(KERNEL_OBJS_X86_64:.o=.d) $(KERNEL_OBJS_AA64:.o=.d) $(KERNEL_OBJS_RISCV64:.o=.d)
 -include $(wildcard $(BUILD_DIR)/*.d)

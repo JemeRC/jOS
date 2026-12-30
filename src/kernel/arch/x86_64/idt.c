@@ -158,8 +158,8 @@ void x86_64_exception_dispatch(InterruptFrame* f) {
         if (f->vector == 0x100ULL) {
             if (f->rip >= ARCH_USER_LIMIT || f->rsp >= ARCH_USER_LIMIT)
                 task_exit_code(139);
-            if (!task_current()->linux_abi) task_exit_code(126);
-        } else if (task_current()->linux_abi) {
+            if (task_current()->abi != ABI_LINUX) task_exit_code(126);
+        } else if (task_current()->abi == ABI_LINUX) {
             f->rax = (UINT64)-38L;
             return;
         }

@@ -9,11 +9,42 @@ A program should see the same documented behavior on x86-64, AArch64 and RV64. E
 - Preserve the [native ABI](../src/include/syscall_abi.h) for existing binaries. Follow POSIX semantics when extending jLibC and document deviations. Linux programs use a separate number table and raw negative Linux errors.
 - Add a host test for an operation and a serial test for behavior visible to a program. Exercise all three architectures before declaring a feature portable. Record hardware-specific gaps explicitly.
 
+## Executable formats
+
+The [shared loader](../src/kernel/exec/exec.c) snapshots up to 8 MiB from the VFS. [Header inspection](../src/include/image.h) identifies a format and CPU independently of the filename. A format-specific loader validates the complete image. The common launch path prepares the stack and passes the selected ABI to the scheduler. Renaming an ELF file to `.exe` leaves it an ELF file.
+
+| Image | Launch behavior |
+| --- | --- |
+| Static ELF64 | Native jOS or explicit `linux` on the matching CPU. |
+| PE32+ console | Windows runtime on matching x86-64 or AArch64. |
+| PE32 | Identified only. No 32-bit process mode. |
+| Mach-O 64 and universal | Identified only. Darwin system calls and libraries are missing. |
+| Windows Installer database | Identified by the root storage class in a compound file. MSI, MSM and PCP share this class. No installation actions run. |
+
+`file PATH` reads the first 4096 bytes and can seek to the compound file directory. A header beyond that window may be missed. Identification alone does not establish that the image can run.
+
+### Windows console runtime
+
+The [PE planner](../src/kernel/exec/pe_plan.c) checks the [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) before mapping any pages. It supports the preferred image base, 4 KiB section alignment, an image of up to 8 MiB, 32 sections and 128 named imports from `KERNEL32.dll`. It rejects writable executable sections and conflicts with the user stack, heap and runtime. There is no rebasing, TLS, delay loading, CLR or support for arbitrary DLLs.
+
+The [mapper](../src/kernel/exec/pe64.c) loads a bundled ELF runtime at `0x02800000` in the same user address space as the PE image. It fills import slots from the runtime's read-only export table before mapping each page with its final permissions. The runtime starts with the PE entry address followed by argc, argv pointers and a null pointer. It reconstructs a byte-string command line and calls the PE entry point using the guest calling convention.
+
+The [user runtime](../user/windows/runtime.c) translates these calls to jOS operations.
+
+| Operations | Preview scope |
+| --- | --- |
+| `GetStdHandle`, `ReadFile`, `WriteFile` | Synchronous standard input, output and error, including pipes and redirection. |
+| `GetCommandLineA`, `GetCurrentProcessId`, `ExitProcess` | Shell arguments, jOS task ID and exit status. |
+| `GetTickCount64`, `Sleep` | jOS uptime and sleep in milliseconds. |
+| `GetLastError`, `SetLastError` | One error value per single-threaded process. |
+
+The probe imports six functions and links without a C runtime. To extend this profile, update the [export list](../src/include/winrt.h), [import library definition](../user/windows/kernel32.def), implementation and [host tests](../tests/winrt.c) together. The runtime shares the program's permissions. Use trusted test programs.
+
 ## Following a Linux call
 
-The shell recognizes `linux PROGRAM [ARG ...]` as a launch prefix. It resolves PROGRAM through PATH, removes the prefix from argv and sets `SYS_SPAWN_LINUX`. This works independently for each pipeline stage. An ordinary ELF64 header can describe either ABI, so the shell leaves unprefixed launches native.
+The shell recognizes `linux PROGRAM [ARG ...]` as a launch prefix. It resolves PROGRAM through PATH, removes the prefix from argv and sets `SYS_SPAWN_LINUX`. This works independently for each pipeline stage. An ordinary ELF64 header can describe either ABI, so the shell leaves unprefixed ELF64 launches native.
 
-The [ELF loader](../src/kernel/exec/elf64.c) accepts matching static ET_EXEC files and rejects PT_INTERP. It supplies a 16-byte aligned stack with argc, argv, an empty envp and an auxiliary vector containing AT_PAGESZ, AT_ENTRY and AT_NULL. The scheduler records the ABI before the task becomes runnable.
+The [ELF loader](../src/kernel/exec/elf64.c) accepts matching static ET_EXEC files and rejects PT_INTERP. The common launch path supplies a 16-byte aligned stack with argc, argv, an empty envp and an auxiliary vector containing AT_PAGESZ, AT_ENTRY and AT_NULL. The scheduler records the ABI before the task becomes runnable.
 
 | CPU | Linux instruction | Call number | First three arguments | Result |
 | --- | --- | --- | --- | --- |
@@ -25,7 +56,7 @@ Native x86-64 programs retain `int 0x80`. Linux entry switches to the active ker
 
 The [adapter](../src/kernel/syscall/linux.c) translates an allowlist into shared operations using the checked user-copy path. Unknown calls return `-ENOSYS`. For example, Linux x86-64 call 0 means read while native call 0 means exit. No unknown number falls through to the native table.
 
-## Alpha V.1 scope
+## Linux syscall coverage
 
 [Linux x86-64 numbers](https://github.com/torvalds/linux/blob/master/arch/x86/entry/syscalls/syscall_64.tbl) and [generic numbers](https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/unistd.h) map to these operations.
 
@@ -41,8 +72,8 @@ Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB
 ## Reproducing the checks
 
 1. Run `make check-abi` with a C11 host compiler. Both number tables run against a mock operation handler.
-2. Run `make -C jLibC test` for the native library.
-3. Run `make check-architectures` with the [build prerequisites](../README.md#tools-by-target). Each QEMU guest runs the same shell tests, including the Linux probe, pipeline and recovery console. A dry run only verifies the build recipe.
-4. On a matching Linux host, run the same probe directly, for example `./build/user/x86_64/abi_probe.elf`. It should print `Linux ABI probe passed` and exit with status zero.
+2. Run `make check-exec` for host parser and runtime tests. Run `make -C jLibC test` for the native library.
+3. Run `make check-architectures` with the [build prerequisites](../README.md#tools-by-target). The suite checks both compiled PE images and exercises Linux, pipes and the recovery console on each guest. x86-64 and AArch64 run the Windows probe and copy an ELF binary through it. RV64 checks rejection of the x86-64 probe. A dry run only verifies the build recipe.
+4. On a matching Linux host, run the Linux probe directly, for example `./build/user/x86_64/abi_probe.elf`. It should print `Linux ABI probe passed` and exit with status zero.
 
 Next, extend descriptor and path handling with openat and Linux flag conversion. Add differential tests for the same program on Linux and jOS before targeting a static C runtime.

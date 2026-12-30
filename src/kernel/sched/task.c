@@ -533,7 +533,8 @@ static void user_task_trampoline(void* arg) {
 }
 
 int task_create_user(const char* name, UINT64 as_root_phys,
-                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags) {
+                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags,
+                     ProcessABI abi) {
     if (!g_sched_ready || as_root_phys == 0ULL || user_entry == 0ULL || user_sp == 0ULL) {
         return -1;
     }
@@ -553,7 +554,7 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
     t->background   = (spawn_flags & SYS_SPAWN_BACKGROUND) || g_current->background;
-    t->linux_abi    = (spawn_flags & SYS_SPAWN_LINUX) != 0;
+    t->abi          = abi;
     t->pipeline     = (spawn_flags & SYS_SPAWN_PIPELINE) != 0;
     t->as_root_phys = as_root_phys;
     t->user_brk     = SYS_HEAP_BASE;

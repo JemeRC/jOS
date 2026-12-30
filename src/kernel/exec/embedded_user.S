@@ -27,3 +27,18 @@ EMBED_USER_BIN abi_probe
 #if defined(__x86_64__)
 .section .note.GNU-stack,"",@progbits
 #endif
+
+.section .rodata
+#if defined(__x86_64__) || defined(__aarch64__)
+EMBED_USER_BIN winrt
+#endif
+.balign 8
+.global g_pe_probe_start
+.global g_pe_probe_end
+g_pe_probe_start:
+#if defined(__aarch64__)
+    .incbin "build/user/aarch64/probe.exe"
+#else
+    .incbin "build/user/x86_64/probe.exe"
+#endif
+g_pe_probe_end:

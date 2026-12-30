@@ -12,6 +12,7 @@
 #define SCHED_TASK_H
 
 #include <syscall_abi.h>
+#include <image.h>
 
 #define SCHED_MAX_TASKS          32U
 #define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
@@ -67,7 +68,7 @@ struct Task {
     SysEnvVar       env[SYS_ENV_MAX];
     int             background;         // No access to interactive input
     int             interrupted;        // Delivered only at a user return boundary
-    int             linux_abi;          // Fixed before the first user instruction
+    ProcessABI      abi;                // Fixed before the first user instruction
     int             pipeline;           // Member of a multi-command pipeline
     int             pipe_wait;          // Interruptible pipe wait, with IRQs masked
     Task*           waiting_child;
@@ -108,7 +109,8 @@ int    sched_is_ready(void);
 int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_user(const char* name, UINT64 as_root_phys,
-                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags);
+                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags,
+                        ProcessABI abi);
 
 extern void arch_enter_user_mode(UINT64 entry, UINT64 user_sp, UINT64 kstack_top);
 

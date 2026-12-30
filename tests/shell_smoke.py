@@ -1,4 +1,4 @@
-"""Run a serial console smoke test on the x86-64 BIOS image."""
+"""Run the common serial suite on x86-64 BIOS, AArch64 virt or RV64 virt."""
 
 import os
 import re
@@ -8,7 +8,7 @@ import sys
 import time
 
 
-def check_console(vm):
+def check_console(vm, arch="x86_64"):
     with selectors.DefaultSelector() as selector:
         selector.register(vm.stdout, selectors.EVENT_READ)
 
@@ -42,6 +42,22 @@ def check_console(vm):
                b"jOS user shell (/bin/sh)")
         command(b"help", b"builtins: help pid exit cd pwd")
         command(b"ls /bin", *(p + b"  (" for p in (b"sh", b"hello", b"echo", b"cat", b"ls", b"sleep")))
+        command(b"file /dev/console", b"invalid argument")
+        command(b"file /bin/sh", b"ELF64 " + arch.encode())
+        pe_cpu = b"aarch64" if arch == "aarch64" else b"x86_64"
+        command(b"file /bin/probe.exe", b"PE32+ " + pe_cpu)
+        command(b"linux /bin/probe.exe", b"Linux mode requires ELF64")
+        if arch == "riscv64":
+            command(b"probe.exe", b"architecture mismatch")
+        else:
+            command(b"probe.exe", b"\nWindows PE32+ probe passed\n")
+            command(b"echo $?", b"\n0\n")
+            command(b"cp /bin/probe.exe win; ./win | cat", b"\nWindows PE32+ probe passed\n")
+            command(b"echo across | ./win --copy | cat", b"\nacross\n")
+            command(b"./win --copy </bin/echo >copy; ./copy binary", b"\nbinary\n")
+            command(b"rm win copy")
+        command(b"cp /bin/echo native.exe; ./native.exe native", b"\nnative\n")
+        command(b"rm native.exe")
         command(b"linux", b"invalid argument")
         command(b"linux /bin/abi-probe", b"\nLinux ABI probe passed\n")
         command(b"echo $?", b"\n0\n")
@@ -134,7 +150,7 @@ def main(image, arch="x86_64"):
         raise ValueError(f"Unknown architecture {arch}")
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
         try:
-            check_console(vm)
+            check_console(vm, arch)
         finally:
             vm.terminate()
             try:

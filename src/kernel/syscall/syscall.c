@@ -30,7 +30,7 @@
 #include <drivers/serial.h>
 #include <lib/panic.h>
 
-#include <exec/elf64.h>
+#include <exec/exec.h>
 
 #define SYS_BOUNCE_SIZE SYS_PIPE_BUF
 _Static_assert(SYS_ERR_PIPE == VFS_ERR_PIPE && SYS_ERR_SPIPE == VFS_ERR_SPIPE &&
@@ -610,18 +610,23 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from
     }
 
     int tid = -1;
-    int erc = elf64_spawn_argv(kpath, kpath, argc,
+    int erc = exec_spawn_argv(kpath, kpath, argc,
                                (const char* const*)kargv, (UINT32)flags, &tid);
 
     for (int j = 0; j < argc; j++) {
         kfree(kargv[j]);
     }
 
-    if (erc != ELF_OK) {
-        if (erc == ELF_ERR_NOENT) return SYS_ERR_NOENT;
-        if (erc == ELF_ERR_SPAWN) return SYS_ERR_BUSY;
-        if (erc == ELF_ERR_TOOLARGE) return SYS_ERR_FBIG;
-        if (erc == ELF_ERR_NOMEM) return SYS_ERR_NOMEM;
+    if (erc != EXEC_OK) {
+        if (erc == EXEC_ERR_NOENT) return SYS_ERR_NOENT;
+        if (erc == EXEC_ERR_SPAWN) return SYS_ERR_BUSY;
+        if (erc == EXEC_ERR_TOOLARGE) return SYS_ERR_FBIG;
+        if (erc == EXEC_ERR_ARCH) return SYS_ERR_ARCH;
+        if (erc == EXEC_ERR_MACH) return SYS_ERR_DARWIN;
+        if (erc == EXEC_ERR_INSTALLER) return SYS_ERR_INSTALLER;
+        if (erc == EXEC_ERR_RUNTIME) return SYS_ERR_WINRT;
+        if (erc == EXEC_ERR_ABI) return SYS_ERR_ABI;
+        if (erc == EXEC_ERR_NOMEM) return SYS_ERR_NOMEM;
         return SYS_ERR_INVAL;
     }
     return (long)tid;
@@ -797,7 +802,7 @@ long syscall_dispatch_from_user(UINT64 num,
                                 UINT64 a0, UINT64 a1, UINT64 a2,
                                 UINT64 a3, UINT64 a4, UINT64 a5) {
     task_check_interrupt();
-    long result = task_current()->linux_abi
+    long result = task_current()->abi == ABI_LINUX
         ? linux_dispatch(num, a0, a1, a2)
         : syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
     task_check_interrupt();

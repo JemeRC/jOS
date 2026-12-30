@@ -72,3 +72,40 @@ endef
 
 $(foreach arch,$(USER_ARCHES),$(eval $(call user_rules,$(arch))))
 -include $(foreach arch,$(USER_ARCHES),$(wildcard $(OUT_DIR)/$(arch)/*.d $(OUT_DIR)/$(arch)/shell/*.d))
+
+# Build the Windows probe from C with a generated import library. No SDK,
+# Microsoft DLLs or Windows CRT are needed. RV64 uses x64 for rejection tests.
+WIN_CC ?= clang
+WIN_LD ?= lld-link
+win_target_x86_64 = x86_64-unknown-windows-msvc
+win_target_aarch64 = aarch64-unknown-windows-msvc
+win_machine_x86_64 = x64
+win_machine_aarch64 = arm64
+win_flags_x86_64 = -mno-sse -mno-mmx
+win_flags_aarch64 = -mgeneral-regs-only -ffixed-x18
+win_inputs = $(OUT_DIR)/$(if $(filter riscv64,$(1)),x86_64,$(1))/probe.exe $(if $(filter-out riscv64,$(1)),$(OUT_DIR)/$(1)/winrt.elf)
+
+$(OUT_DIR)/aarch64/windows/runtime.o: USER_CFLAGS_aarch64 += -ffixed-x18
+
+define win_rules
+$(OUT_DIR)/$(1)/kernel32.lib: $(USER_SRC)/windows/kernel32.def
+	@mkdir -p $$(dir $$@)
+	$$(WIN_LD) /lib /machine:$$(win_machine_$(1)) /def:$$< /out:$$@
+
+$(OUT_DIR)/$(1)/probe.obj: $(USER_SRC)/windows/probe.c
+	@mkdir -p $$(dir $$@)
+	$$(WIN_CC) --target=$$(win_target_$(1)) $$(win_flags_$(1)) -O2 -ffreestanding -fno-stack-protector -c $$< -o $$@
+
+$(OUT_DIR)/$(1)/probe.exe: $(OUT_DIR)/$(1)/probe.obj $(OUT_DIR)/$(1)/kernel32.lib
+	$$(WIN_LD) /entry:start /nodefaultlib /subsystem:console /machine:$$(win_machine_$(1)) /timestamp:0 /out:$$@ $$^
+
+$(OUT_DIR)/$(1)/windows/start.o: $(USER_SRC)/windows/start.S
+	@mkdir -p $$(dir $$@)
+	$$(USER_CC) $$(USER_CFLAGS_$(1)) -c $$< -o $$@
+
+$(OUT_DIR)/$(1)/winrt.elf: $(OUT_DIR)/$(1)/windows/start.o $(OUT_DIR)/$(1)/windows/runtime.o $(USER_SRC)/windows/runtime.ld
+	$$(USER_LD) -T $(USER_SRC)/windows/runtime.ld -nostdlib $$(filter %.o,$$^) -o $$@
+endef
+$(foreach arch,x86_64 aarch64,$(eval $(call win_rules,$(arch))))
+user-programs: $(foreach arch,x86_64 aarch64,$(call win_inputs,$(arch)))
+-include $(foreach arch,x86_64 aarch64,$(wildcard $(OUT_DIR)/$(arch)/windows/*.d))

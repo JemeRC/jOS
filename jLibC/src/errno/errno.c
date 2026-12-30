@@ -48,6 +48,11 @@ int __jlibc_sys_to_errno(long sys_ret) {
         case SYS_ERR_MFILE:       return EMFILE;
         case SYS_ERR_PIPE:        return EPIPE;
         case SYS_ERR_SPIPE:       return ESPIPE;
+        case SYS_ERR_ARCH:
+        case SYS_ERR_DARWIN:
+        case SYS_ERR_INSTALLER:
+        case SYS_ERR_WINRT:
+        case SYS_ERR_ABI:         return ENOEXEC;
         case SYS_ERR_FAULT:       return EFAULT;
         default:                  return EIO;
     }

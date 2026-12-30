@@ -1,10 +1,29 @@
 # jOS — Just an Operating System
 
-jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and incremental Linux binary compatibility. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
+jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha V.1 preview
+## Alpha V.2 preview
 
 We develop common features for all three architectures and isolate CPU-specific behavior under `src/kernel/arch`. The [architecture and ABI guide](docs/architecture.md) describes the design, Linux syscall coverage and release checks.
+
+### Try a Windows console program
+
+The [executable loader](src/kernel/exec/exec.c) reads the file header, checks the CPU and selects the process ABI. The shell's `file` command inspects headers without running the program. Try this in the jOS user shell on x86-64 or AArch64.
+
+```sh
+file /bin/sh
+file /bin/probe.exe
+probe.exe
+echo hello | probe.exe --copy | cat
+probe.exe --copy </bin/echo >copy
+./copy binary
+```
+
+The [Windows probe](user/windows/probe.c) prints `Windows PE32+ probe passed`. With `--copy` it transfers bytes between standard handles. The pipeline prints `hello`. The last two commands copy a native jOS executable through the Windows program and run the copy, which prints `binary`.
+
+RV64 includes the x86-64 probe to test the `architecture mismatch` diagnostic. This preview runs a small subset of PE32+ console programs with ten [KERNEL32 functions](user/windows/runtime.c). It has no CPU emulator, desktop runtime or general DLL loader. Mach-O and Windows Installer databases such as MSI files are recognized only. See [format support](docs/architecture.md#executable-formats) for limits.
+
+### Try a Linux program
 
 The first Linux target is a small, static ELF64 program built for the guest CPU. In the jOS user shell, run the embedded [Linux ABI probe](user/abi_probe.S) directly or through a pipe.
 
@@ -15,20 +34,20 @@ linux abi-probe | cat
 
 Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors before writing its message. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
 
-Use `make check-abi` for host translation tests and `make check-architectures` for those tests plus the serial suite on x86-64 BIOS, AArch64 virt and RV64 virt. The latter requires the build tools and QEMU programs for all three targets listed below.
+Use `make check-abi` for host syscall tests, `make check-exec` for format and Windows runtime tests and `make check-architectures` for those tests plus the serial suite on x86-64 BIOS, AArch64 virt and RV64 virt. The latter requires the build tools and QEMU programs for all three targets listed below.
 
 ## Native environment
 
 **Alpha V** brings per-process working directories, environment variables, job control, pipelines, file redirection and a dynamic heap to the [user programs](user/). The [jLibC library](jLibC/README.md) provides buffered I/O, allocation, file and process APIs.
 
-The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 programs in user mode. The default prompt runs [the user shell](user/sh.c) as `/bin/sh`. [jShell](src/kernel/shell/jShell.c) provides a recovery console inside the kernel.
+The kernel manages physical and virtual memory, handles interrupts, schedules tasks on a single CPU and runs static ELF64 and supported PE32+ programs in user mode. The default prompt runs [the user shell](user/sh.c) as `/bin/sh`. [jShell](src/kernel/shell/jShell.c) provides a recovery console inside the kernel.
 
 ## First boot in QEMU
 
 For the x86-64 BIOS target on Linux, install Git, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone https://github.com/JemeRC/jOS.git
+git clone -b alpha-v.2/executable-formats https://github.com/JemeRC/jOS.git
 cd jOS
 make run-bios-64
 ```
@@ -62,6 +81,7 @@ export PATH=/bin
 | --- | --- |
 | Navigate | `cd` goes to `$HOME`, `cd -` returns to the previous directory, and `pwd` prints the absolute path. Paths accept `.`, `..` and repeated slashes. |
 | Manage files | `mkdir`, `touch`, `rm`, `rmdir`, `cp` and `mv`. Supply a new destination filename for `cp` and `mv`. Both operate on regular files and refuse to overwrite a file. |
+| Inspect a file | `file PATH` reports the recognized format and CPU when available. |
 | Run programs | Names are looked up in `PATH` (initially `/bin`). A name containing `/` runs directly. Use `;` to separate commands. |
 | Redirect files | `<` reads from a file, `>` creates or truncates a file, and `>>` appends. Quote filenames that contain spaces or operators. |
 | Inspect the system | `help`, `pid`, `ps`, `uname`, `uptime`, `free` and `clear`. |
@@ -121,13 +141,13 @@ The older i386 BIOS target lives on [legacy/x86-32bit](https://github.com/JemeRC
 
 ### Tools by target
 
-All image builds use `make`, `clang`, `ld.lld`, `dd`, `mkfs.fat` and `mcopy`. Additional tools depend on the boot path.
+All image builds use `make`, `clang`, `ld.lld`, `lld-link`, `dd`, `mkfs.fat` and `mcopy`. The Windows probe uses Clang and LLD to build a local import library without the Windows SDK. Additional tools depend on the boot path.
 
 | Target | Additional build tools | QEMU and firmware |
 | --- | --- | --- |
 | `bios-64` | `nasm` | `qemu-system-x86_64` |
-| `efi` | `lld-link`, `mmd` | `qemu-system-x86_64` with OVMF |
-| `efi-aa64` | `lld-link`, `mmd` | `qemu-system-aarch64` with AAVMF, RAMFB and GTK display support |
+| `efi` | `mmd` | `qemu-system-x86_64` with OVMF |
+| `efi-aa64` | `mmd` | `qemu-system-aarch64` with AAVMF, RAMFB and GTK display support |
 | `arm64` | `llvm-objcopy` | `qemu-system-aarch64` with RAMFB |
 | `riscv64` | `llvm-objcopy` | `qemu-system-riscv64` with RAMFB and the Sstc timer extension |
 
@@ -135,7 +155,7 @@ The two direct-boot `virt` targets load a stage-two ELF and place a FAT image in
 
 ### Rebuilding and debugging
 
-- **Incremental builds** track headers, linker scripts and embedded ELF files. Run `make clean` once if you have objects from the old build system. Then use commands such as `make -j4 bios-64`. Cleaning removes `build/` and keeps `debug/`.
+- **Incremental builds** track headers, linker scripts and embedded ELF and PE files. Run `make clean` once if you have objects from the old build system. Then use commands such as `make -j4 bios-64`. Cleaning removes `build/` and keeps `debug/`.
 - **To check both prompts**, run `make check-shell` with Python 3 and QEMU installed. The [serial test](tests/shell_smoke.py) checks heap and pipe test results, working directories, file operations, command lookup, redirection, binary transfers through pipelines, line editing, job control and the transition to jShell after `exit`.
 - **For interrupt and reset traces**, use a debug target. For example, `make debug-bios-64` writes `debug/qemu_debug_64.log`. Debug targets pass `-no-reboot -no-shutdown` to QEMU and keep serial output in the terminal.
 - **If UEFI firmware detection fails**, replace the paths below with the firmware files installed on your host. Choose the command for your target.
@@ -150,7 +170,7 @@ make run-efi-aa64 ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/QEMU_EFI.fd
 1. The [bootloaders](src/boot) load `KRNL64.ELF`, set up page tables and pass a [BootInfo](src/include/bootinfo.h) structure to the kernel. BIOS and UEFI share the x86-64 kernel. Both AArch64 boot paths share the AArch64 kernel.
 2. [Kernel entry and startup tests](src/kernel/kernel.c) initialize the console and physical allocator, switch to kernel page tables and a guarded stack, then test the heap, interrupts, timers and scheduler.
 3. The [virtual file system](src/kernel/fs) mounts `tmpfs` at `/` and `devfs` at `/dev`. The running system stores files in RAM. Changes disappear on reboot.
-4. The kernel installs six native programs and a Linux probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
+4. The kernel installs six native programs, a Linux probe and a Windows probe from the [embedded images](src/kernel/exec/embedded_user.S) in `/bin`. The [ELF64 loader](src/kernel/exec/elf64.c) runs `hello` from `tmpfs`. The [system call interface](src/include/syscall_abi.h) connects user programs to kernel services.
 5. After initializing input, the boot task starts `/bin/sh` and waits for it. The shell waits for foreground commands and checks background jobs with `SYS_WAIT_NOHANG`. The recovery console uses the boot task's stack, so starting it requires no new task allocation.
 
 ## Developing jLibC

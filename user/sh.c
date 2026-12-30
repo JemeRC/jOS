@@ -49,6 +49,11 @@ int sh_error(const char* cmd, const char* path, long err) {
         case SYS_ERR_NOMEM: diagnostic("out of memory"); break;
         case SYS_ERR_INVAL: diagnostic("invalid argument or executable"); break;
         case SYS_ERR_MFILE: diagnostic("too many open files"); break;
+        case SYS_ERR_ARCH: diagnostic("executable architecture mismatch"); break;
+        case SYS_ERR_ABI: diagnostic("Linux mode requires ELF64"); break;
+        case SYS_ERR_DARWIN: diagnostic("Mach-O requires a Darwin runtime"); break;
+        case SYS_ERR_INSTALLER: diagnostic("Windows Installer database, installation unavailable"); break;
+        case SYS_ERR_WINRT: diagnostic("unsupported Windows image or import"); break;
         case SYS_ERR_PIPE: diagnostic("broken pipe"); break;
         default: diagnostic("I/O error");
     }
