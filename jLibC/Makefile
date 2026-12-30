@@ -135,6 +135,7 @@ JLIBC_SRCS = \
 	$(SOURCE_DIR)/strings/strings.c \
 	$(SOURCE_DIR)/utsname/utsname.c \
 	$(SOURCE_DIR)/fenv/fenv.c \
+	$(SOURCE_DIR)/fenv/soft_float.c \
 	$(SOURCE_DIR)/fenv/hard_float.c \
 	$(SOURCE_DIR)/spawn/spawn.c \
 	$(SOURCE_DIR)/uio/uio.c \

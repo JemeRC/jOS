@@ -15,6 +15,9 @@ _Static_assert(FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 &&
 #define SQRT32 "fsqrt %s0, %s1"
 #define SQRT64 "fsqrt %d0, %d1"
 #define FP_REG "w"
+#elif defined(__riscv) && __riscv_flen == 32 && defined(__riscv_float_abi_single)
+#define SQRT32 "fsqrt.s %0, %1, dyn"
+#define FP_REG "f"
 #elif defined(__riscv) && __riscv_flen == 64 && defined(__riscv_float_abi_double)
 #define SQRT32 "fsqrt.s %0, %1, dyn"
 #define SQRT64 "fsqrt.d %0, %1, dyn"
@@ -29,9 +32,11 @@ float jos_sqrtf_hw(float x) {
     return result;
 }
 
+#ifdef SQRT64
 double jos_sqrt_hw(double x) {
     double result;
     __asm__ volatile(SQRT64 : "=" FP_REG(result) : FP_REG(x) : "memory");
     return result;
 }
+#endif
 #endif

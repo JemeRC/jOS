@@ -23,6 +23,11 @@ extern "C" {
 // Collective status-flag mask type.
 typedef uint32_t fexcept_t;
 
+#if defined(JOS_HARD_FLOAT) && !JOS_HARD_FLOAT
+    // Keep exception and rounding constants native, even without registers.
+    typedef struct { int flags, round; } fenv_t;
+#endif
+
 #if defined(__x86_64__)
     // Exception status flag bits shared by x87 SW[5:0] and MXCSR[5:0].
     #define FE_INVALID    0x0001
@@ -39,11 +44,13 @@ typedef uint32_t fexcept_t;
     #define FE_UPWARD     0x0800
     #define FE_TOWARDZERO 0x0C00
 
+#if !defined(JOS_HARD_FLOAT) || JOS_HARD_FLOAT
     // Combined 28-byte x87 environment and 32-bit MXCSR register.
     typedef struct {
         unsigned char __x87[28];
         uint32_t      __mxcsr;
     } fenv_t;
+#endif
 
 #elif defined(__aarch64__)
     // Exception status flag bits in FPSR[4:0].
@@ -61,11 +68,13 @@ typedef uint32_t fexcept_t;
     #define FE_DOWNWARD   0x00800000
     #define FE_TOWARDZERO 0x00C00000
 
+#if !defined(JOS_HARD_FLOAT) || JOS_HARD_FLOAT
     // Saved AArch64 floating-point control and status registers.
     typedef struct {
         uint64_t __fpcr;
         uint64_t __fpsr;
     } fenv_t;
+#endif
 
 #elif defined(__riscv) && (__riscv_xlen == 64)
     // Exception status flag bits in fflags (fcsr[4:0]).
@@ -83,8 +92,10 @@ typedef uint32_t fexcept_t;
     #define FE_DOWNWARD   2
     #define FE_UPWARD     3
 
+#if !defined(JOS_HARD_FLOAT) || JOS_HARD_FLOAT
     // Saved RISC-V fcsr register.
     typedef uint32_t fenv_t;
+#endif
 
 #else
     #error "jLibC <fenv.h>: unsupported target architecture"

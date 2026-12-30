@@ -2,7 +2,7 @@
 // ==============================================================================
 // jLibC setjmp()/longjmp() — RISC-V 64 LP64 / LP64D ABI
 // Layout: [0..95] s0-s11, [96] ra, [104] sp,
-//         [112..207] fs0-fs11 (when __riscv_flen >= 64)
+//         [112..207] fs0-fs11 (low 32 bits on RV64F, 64 bits on RV64D)
 // ==============================================================================
 
 #ifndef JLIBC_SETJMP_SYM
@@ -45,6 +45,19 @@ JLIBC_SETJMP_SYM:
     fsd fs9,  184(a0)
     fsd fs10, 192(a0)
     fsd fs11, 200(a0)
+#elif defined(__riscv_flen) && (__riscv_flen == 32)
+    fsw fs0,  112(a0)
+    fsw fs1,  120(a0)
+    fsw fs2,  128(a0)
+    fsw fs3,  136(a0)
+    fsw fs4,  144(a0)
+    fsw fs5,  152(a0)
+    fsw fs6,  160(a0)
+    fsw fs7,  168(a0)
+    fsw fs8,  176(a0)
+    fsw fs9,  184(a0)
+    fsw fs10, 192(a0)
+    fsw fs11, 200(a0)
 #endif
     li a0, 0
     ret
@@ -81,6 +94,19 @@ JLIBC_LONGJMP_SYM:
     fld fs9,  184(a0)
     fld fs10, 192(a0)
     fld fs11, 200(a0)
+#elif defined(__riscv_flen) && (__riscv_flen == 32)
+    flw fs0,  112(a0)
+    flw fs1,  120(a0)
+    flw fs2,  128(a0)
+    flw fs3,  136(a0)
+    flw fs4,  144(a0)
+    flw fs5,  152(a0)
+    flw fs6,  160(a0)
+    flw fs7,  168(a0)
+    flw fs8,  176(a0)
+    flw fs9,  184(a0)
+    flw fs10, 192(a0)
+    flw fs11, 200(a0)
 #endif
     sext.w a1, a1
     seqz   a0, a1

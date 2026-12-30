@@ -12,29 +12,54 @@
 // Integer-only user build
 // ==============================================================================
 #if defined(JOS_HARD_FLOAT) && !JOS_HARD_FLOAT
-// The integer-only build cannot emulate exception flags or directed rounding.
-int feclearexcept(int excepts) { (void)excepts; return 0; }
-int fetestexcept(int excepts) { (void)excepts; return 0; }
-int feraiseexcept(int excepts) { return (excepts & FE_ALL_EXCEPT) ? -1 : 0; }
+// User processes have private data segments. Move this to TLS with user threads.
+static fenv_t environment;
+
+int feclearexcept(int excepts) {
+    environment.flags &= ~(excepts & FE_ALL_EXCEPT);
+    return 0;
+}
+int fetestexcept(int excepts) { return environment.flags & excepts & FE_ALL_EXCEPT; }
+int feraiseexcept(int excepts) {
+    environment.flags |= excepts & FE_ALL_EXCEPT;
+    return 0;
+}
 int fegetexceptflag(fexcept_t* flagp, int excepts) {
-    (void)excepts;
     if (!flagp) return -1;
-    *flagp = 0;
+    *flagp = (fexcept_t)fetestexcept(excepts);
     return 0;
 }
 int fesetexceptflag(const fexcept_t* flagp, int excepts) {
-    return flagp && !(*flagp & excepts & FE_ALL_EXCEPT) ? 0 : -1;
+    if (!flagp) return -1;
+    feclearexcept(excepts);
+    return feraiseexcept((int)*flagp & excepts);
 }
-int fegetround(void) { return FE_TONEAREST; }
-int fesetround(int round) { return round == FE_TONEAREST ? 0 : -1; }
-int fegetenv(fenv_t* envp) {
-    if (!envp) return -1;
-    *envp = (fenv_t){0};
+int fegetround(void) { return environment.round; }
+int fesetround(int round) {
+    if (round != FE_TONEAREST && round != FE_UPWARD &&
+        round != FE_DOWNWARD && round != FE_TOWARDZERO) return -1;
+    environment.round = round;
     return 0;
 }
-int feholdexcept(fenv_t* envp) { return fegetenv(envp); }
-int fesetenv(const fenv_t* envp) { return envp ? 0 : -1; }
-int feupdateenv(const fenv_t* envp) { return fesetenv(envp); }
+int fegetenv(fenv_t* envp) {
+    if (!envp) return -1;
+    *envp = environment;
+    return 0;
+}
+int feholdexcept(fenv_t* envp) {
+    if (fegetenv(envp)) return -1;
+    return feclearexcept(FE_ALL_EXCEPT);
+}
+int fesetenv(const fenv_t* envp) {
+    if (!envp) return -1;
+    environment = envp == FE_DFL_ENV ? (fenv_t){0, FE_TONEAREST} : *envp;
+    return 0;
+}
+int feupdateenv(const fenv_t* envp) {
+    int flags = environment.flags;
+    if (fesetenv(envp)) return -1;
+    return feraiseexcept(flags);
+}
 
 #elif defined(__x86_64__)
 // x87 FPU + SSE MXCSR

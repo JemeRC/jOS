@@ -126,6 +126,7 @@ help:
 	@echo "  make run-bios-64  - Run BIOS 64-bit in QEMU"
 	@echo "  make run-storage  - Boot x86 BIOS with a persistent jOS scratch image"
 	@echo "  make check-storage - Test the block driver, split ring and partitions on the host"
+	@echo "  make check-soft-float - Compare software arithmetic with host hardware"
 	@echo "  make check-cpu       - Test CPU decoding and RISC-V ABI compatibility"
 	@echo "  make check-hard-float - Exercise native FP registers and rounding state"
 	@echo "  make check-foundation - Test kernel diagnostics, discovery and block I/O on the host"
@@ -152,6 +153,19 @@ HOST_CC ?= cc
 .PHONY: check-shell check-architectures check-abi check-exec
 EXEC_TEST_FLAGS = -std=c11 -Wall -Wextra -Werror -Isrc/include -Isrc/kernel
 FP_HOST_ARCH ?= $(firstword $(subst -, ,$(shell $(HOST_CC) -dumpmachine)))
+.PHONY: check-soft-float
+check-soft-float:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -O2 -frounding-math -ffp-contract=off -fno-builtin \
+		-idirafter jLibC/include tests/soft_float.c jLibC/src/fenv/soft_float.c \
+		-lm -o $(BUILD_DIR)/tests/soft-float
+	$(BUILD_DIR)/tests/soft-float
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -DJOS_HARD_FLOAT=0 \
+		-DJOS_TEST_SOFT_ABI=1 -IjLibC/include tests/soft_abi.c jLibC/src/fenv/soft_float.c \
+		jLibC/src/fenv/fenv.c -o $(BUILD_DIR)/tests/soft-abi
+	$(BUILD_DIR)/tests/soft-abi
+	@echo "Software FP environment and compiler helpers passed"
+
 .PHONY: check-cpu
 check-cpu:
 	@mkdir -p $(BUILD_DIR)/tests
@@ -204,7 +218,7 @@ check-abi:
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DJOS_TEST_LINUX_X64=0 -Isrc/include -Isrc/kernel tests/linux_abi.c src/kernel/syscall/linux.c -o $(BUILD_DIR)/tests/linux-generic
 	$(BUILD_DIR)/tests/linux-generic
 
-check-architectures: check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
+check-architectures: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec bios-64 arm64 riscv64
 	$(BUILD_DIR)/tests/exec-formats $(BUILD_DIR)/user/x86_64/probe.exe $(BUILD_DIR)/user/aarch64/probe.exe
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/shell_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64

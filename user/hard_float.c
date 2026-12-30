@@ -2,17 +2,16 @@
 // scheduler, with a different rounding direction and exception in each.
 #include "jos_user.h"
 
-#if JOS_HARD_FLOAT
 #include <fenv.h>
 #include <float.h>
-#include <jos/hard_float.h>
+#include <jos/fp.h>
 #include <sys/wait.h>
 
 // Hold a bit pattern in a caller-saved FP register across the sleep trap.
 // No spill to the stack can hide a broken context switch.
 static int sleep_with_register(UINT64 cookie) {
-#ifdef JOS_SYSCALL_DISPATCH
-    // A hosted dispatcher is a regular C call, with caller-saved registers.
+#if !JOS_HARD_FLOAT || defined(JOS_SYSCALL_DISPATCH)
+    // A software environment has no FP registers. Hosted calls may clobber them.
     (void)cookie;
     return sys_sleep_ms(1) == 0;
 #else
@@ -31,7 +30,12 @@ static int sleep_with_register(UINT64 cookie) {
 #elif defined(__riscv)
     register long rc __asm__("a0") = 1;
     register long nr __asm__("a7") = SYS_SLEEP_MS;
+#if __riscv_flen == 32
+    cookie = ((cookie >> 32) + (UINT32)cookie) & 0x7fffffffU;
+    __asm__ volatile("fmv.w.x ft11, %2\n\tecall\n\tfmv.x.w %0, ft11"
+#else
     __asm__ volatile("fmv.d.x ft11, %2\n\tecall\n\tfmv.x.d %0, ft11"
+#endif
                      : "=r"(seen), "+r"(rc) : "r"(cookie), "r"(nr)
                      : "ft11", "memory");
 #endif
@@ -39,9 +43,14 @@ static int sleep_with_register(UINT64 cookie) {
 #endif
 }
 
-int hard_float_smoke(int child) {
+int fp_smoke(int child) {
     if (fegetround() != FE_TONEAREST || fetestexcept(FE_ALL_EXCEPT)) return 50;
-    if (jos_sqrtf_hw(6.25f) != 2.5f || jos_sqrt_hw(2.25) != 1.5) return 51;
+#if JOS_HARD_FLOAT || defined(__riscv)
+    if (jos_sqrtf(6.25f) != 2.5f || jos_sqrt(2.25) != 1.5) return 51;
+#else
+    if (jos_sqrt32(0x40c80000) != 0x40200000 ||
+        jos_sqrt64(0x4002000000000000ULL) != 0x3ff8000000000000ULL) return 51;
+#endif
     int mode = child ? FE_UPWARD : FE_DOWNWARD;
     int flag = child ? FE_INVALID : FE_DIVBYZERO;
     if (fesetround(mode) || feraiseexcept(flag)) return 52;
@@ -58,9 +67,14 @@ int hard_float_smoke(int child) {
             fetestexcept(FE_ALL_EXCEPT) != flag) return 55;
     }
     // Halfway between 1 and its next representable double.
+#if JOS_HARD_FLOAT || defined(__riscv)
     volatile double one = 1.0, half = DBL_EPSILON / 2.0;
     volatile double rounded = one + half;
     if (rounded != (child ? 1.0 + DBL_EPSILON : 1.0)) return 56;
+#else
+    if (jos_add64(0x3ff0000000000000ULL, 0x3ca0000000000000ULL) !=
+        0x3ff0000000000000ULL + (unsigned)child) return 56;
+#endif
     if (child) return 0;
     int status;
     if (waitpid((pid_t)pid, &status, 0) != pid || !WIFEXITED(status)) return 57;
@@ -68,7 +82,12 @@ int hard_float_smoke(int child) {
     if (fegetround() != mode || fetestexcept(FE_INVALID | FE_DIVBYZERO) != flag)
         return 58;
     if (fesetenv(FE_DFL_ENV)) return 59;
+#if !JOS_HARD_FLOAT
+    u_puts("[OK] Soft-float process isolation passed\n");
+#elif defined(__riscv) && __riscv_flen == 32
+    u_puts("[OK] Mixed-float process isolation passed\n");
+#else
     u_puts("[OK] Hard-float process isolation passed\n");
+#endif
     return 0;
 }
-#endif

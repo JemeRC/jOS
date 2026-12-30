@@ -9,38 +9,47 @@ operations unfused. Avoid `-ffast-math` when testing NaNs, signed zero or flags.
 | --- | --- | --- |
 | x86-64 | SSE2, no AVX | FXSAVE64, including x87 and MXCSR |
 | AArch64 | Armv8-A FP and SIMD | q0–q31, FPCR, FPSR |
-| RV64 | RV64GC, LP64D | f0–f31, fcsr |
+| RV64 with F and D | RV64GC, LP64D | f0–f31 (64 bits), fcsr |
+| RV64 with F only | RV64IMAFC, LP64F | f0–f31 (32 bits), fcsr |
+| RV64 without F | RV64IMAC, LP64 | Software flags and rounding in user memory |
 
 The [scheduler](../src/kernel/sched/task.c) initializes each task to the default
 environment and switches FP state with interrupts masked. Kernel C must leave
 the registers alone during system calls and interrupts. RV64 kernel objects use
-LP64 without F/D. The assembly switch enables F/D locally, and the kernel embeds
-the independently linked LP64D user executables as data.
+LP64 without F/D. The context switch uses only the instructions supported by the
+boot CPU. Mode stamps rebuild affected objects when changing modes.
 
-`USER_FP=soft` selects the integer-only build. This mode supplies no software
-floating-point emulation. The kernel still needs the target FP hardware.
-Mode stamps rebuild the affected objects when changing modes.
+On RV64, use `USER_FP=single` for hardware float and software double, or
+`USER_FP=soft` for both precisions in software. The compiler helpers implement
+basic arithmetic, comparisons, float/double conversions and 32/64-bit integer
+conversions. The [integer implementation](../jLibC/src/fenv/soft_float.c)
+supports four rounding directions, gradual underflow and canonical quiet NaNs.
+Software environments are process-local. User threads would require TLS.
+
+On x86-64 and AArch64 the soft build uses general registers only. Use the
+integer bit-pattern API in `<jos/soft_float.h>` for that build. Normal C
+`float` and `double` calls on those targets require their hardware ABI.
 
 ## Starting math.h
 
-Use [jos/hard_float.h](../jLibC/include/jos/hard_float.h) from a library
-implementation file. Both primitives return a hardware result and update the
+Use [jos/fp.h](../jLibC/include/jos/fp.h) from a library
+implementation file. Both primitives select the backend for the user ABI and update the
 exception flags. The public math function can decide how to set `errno`.
 For example, the following wrapper is a starting point for the double version.
 
 ```c
 #include <errno.h>
-#include <jos/hard_float.h>
+#include <jos/fp.h>
 
-#if JOS_HARD_FLOAT
+#if JOS_HARD_FLOAT || defined(__riscv)
 double example_sqrt(double x) {
     if (x < 0.0) errno = EDOM;
-    return jos_sqrt_hw(x);
+    return jos_sqrt(x);
 }
 #endif
 ```
 
-The float version calls `jos_sqrtf_hw`. A negative zero must keep its sign.
+The float version calls `jos_sqrtf`. A negative zero must keep its sign.
 Check negative inputs using `__builtin_isnan` and `fetestexcept(FE_INVALID)`.
 Clear prior flags with `feclearexcept(FE_ALL_EXCEPT)` before each independent
 case. Save the original environment with `fegetenv` and restore with `fesetenv`
@@ -58,7 +67,7 @@ Run from the repository root.
 
 ```sh
 make -C jLibC test
-make check-hard-float
+make check-cpu check-hard-float check-soft-float
 make USER_FP=hard check-architectures
 ```
 
@@ -66,9 +75,11 @@ make USER_FP=hard check-architectures
    invalid operations and the two square-root instructions.
 2. [fp_state.c](../tests/fp_state.c) uses the host CPU and the kernel assembly
    to alternate between two register images for 4096 iterations.
-3. The QEMU suite checks the boot marker `[OK] Hard-float process isolation passed`.
+3. The software suite compares 800,000 results against host arithmetic and
+   libm, then exercises the compiler helpers with the jLibC software environment.
+4. The QEMU suite checks the boot marker for the selected FP mode.
    [hello](../user/hard_float.c) launches another copy in child mode. Each process
-   carries a different value in a register across sleep traps, plus its own
-   exception flag and rounding direction. Exit codes 50–59 identify failures
+   keeps its own exception flag and rounding direction. Hardware profiles also
+   hold a distinct value in a register across sleep traps. Exit codes 50–59 identify failures
    in that test. The register check needs a real jOS trap. A C dispatcher in a
    host simulator can exercise the modes and flags only.
