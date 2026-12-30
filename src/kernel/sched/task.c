@@ -771,8 +771,10 @@ int task_interrupt_foreground(void) {
     // Boot waits for init, which waits for the shell. Ctrl+C at a prompt belongs
     // to the line editor. Otherwise interrupt the innermost waited command.
     Task* init = g_tasks[0].waiting_child;
-    Task* shell = init == &g_tasks[1] ? init->waiting_child : 0;
-    Task* t = shell && shell->as_root_phys ? shell->waiting_child : 0;
+    Task* t = init == &g_tasks[1] ? init->waiting_child : init;
+    // jShell can also wait directly on a command or a new login shell.
+    if (t && (init == &g_tasks[1] || !strcmp(t->name,"/bin/sh")))
+        t = t->waiting_child;
     while (t && t->waiting_child && !t->pipeline) t = t->waiting_child;
     if (t && t->pipeline && !t->background) {
         for (UINT32 i = 2; i < SCHED_MAX_TASKS; i++) {

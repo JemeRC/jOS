@@ -155,7 +155,15 @@ An explicit file redirection overrides the pipe for that stream. The last stage 
 
 ### Recovery console
 
-Type `exit` or press Ctrl+D on an empty line to leave the initial user shell and switch to `jShell>`. The kernel also enters recovery when it cannot mount or prepare the root disk, launch `/sbin/init` or keep the initial user shell running. A failed child command returns control to the user shell.
+At `jShell>`, type `usershell` to open a new interactive session.
+It tries `/bin/sh` first and falls back to the embedded shell if loading fails.
+Use `run ls /bin` or `run /bin/echo hello` to launch a program directly.
+Arguments are separated by whitespace. The program runs in user mode
+and returns control to jShell when it exits. Use `df` to check for a
+persistent root before saving files. The embedded shell cannot restore
+other missing programs.
+
+Type `exit` or press Ctrl+D on an empty line to leave the initial user shell and switch to `jShell>`. The kernel enters recovery when setup is incomplete or init or the login shell fails. If the root disk is unavailable, jOS starts a temporary RAM session and warns that changes will be lost on reboot. A failed child command returns control to the user shell.
 
 ```text
 jOS:/$ exit

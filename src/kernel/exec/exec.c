@@ -1,5 +1,8 @@
 // Shared VFS snapshot, image selection and task launch.
 #include <exec/exec.h>
+#include <arch/capabilities.h>
+#include <fs/system.h>
+extern const UserImage g_sh_images[];
 #include <exec/elf64.h>
 #include <exec/pe64.h>
 #include <arch/user_abi.h>
@@ -176,6 +179,25 @@ static int prepare_stack(ExecImage* image, int argc, const char* const* argv) {
     return write_user_stack_bytes(image->as_root_phys, image->user_sp, words, bytes);
 }
 
+static int start_image(ExecImage loaded, const char* name, int argc,
+                       const char* const* argv, UINT32 spawn_flags, int* out_tid) {
+    int rc = prepare_stack(&loaded, argc, argv);
+    if (rc != EXEC_OK) {
+        vmm_arch_user_destroy(loaded.as_root_phys);
+        return rc;
+    }
+    int tid = task_create_user(name, loaded.as_root_phys, loaded.entry,
+                               loaded.user_sp, 0ULL, spawn_flags, loaded.abi);
+    if (tid < 0) {
+        vmm_arch_user_destroy(loaded.as_root_phys);
+        return EXEC_ERR_SPAWN;
+    }
+    if (out_tid) {
+        *out_tid = tid;
+    }
+    return EXEC_OK;
+}
+
 int exec_spawn_argv(const char* path, const char* name,
                      int argc, const char* const* argv, UINT32 spawn_flags, int* out_tid) {
     if (argc < 0 || (UINT32)argc > SYS_ARGC_MAX) {
@@ -189,21 +211,16 @@ int exec_spawn_argv(const char* path, const char* name,
     int rc = exec_load_vfs(path, spawn_flags, &loaded);
     if (rc != EXEC_OK) return rc;
 
-    rc = prepare_stack(&loaded, argc, argv);
-    if (rc != EXEC_OK) {
-        vmm_arch_user_destroy(loaded.as_root_phys);
-        return rc;
-    }
-    int tid = task_create_user(name ? name : path, loaded.as_root_phys, loaded.entry,
-                               loaded.user_sp, 0ULL, spawn_flags, loaded.abi);
-    if (tid < 0) {
-        vmm_arch_user_destroy(loaded.as_root_phys);
-        return EXEC_ERR_SPAWN;
-    }
-    if (out_tid) {
-        *out_tid = tid;
-    }
-    return EXEC_OK;
+    return start_image(loaded,name ? name : path,argc,argv,spawn_flags,out_tid);
+}
+
+int exec_rescue_shell(int* tid) {
+    UserImage sh = g_sh_images[cpu_caps.user_fp];
+    ExecImage loaded;
+    int rc = exec_load_memory(sh.start,(UINT64)sh.end-(UINT64)sh.start,0,&loaded);
+    if (rc != EXEC_OK) return rc;
+    const char* argv[] = { "/bin/sh" };
+    return start_image(loaded,argv[0],1,argv,0,tid);
 }
 
 int exec_spawn_init(int* tid) {

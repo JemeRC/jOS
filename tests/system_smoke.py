@@ -32,7 +32,13 @@ def scenario(command, saved):
     command(b"echo ram > /TMP/transient")
     command(b"cat /tmp/transient", b"\nram\n")
     command(b"sync")
-    command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=b"jShell> ")
+    prompt = b"jShell> "
+    command(b"exit", b"/bin/sh exited (status 0)", b"jShell ready", prompt=prompt)
+    command(b"run missing", b"Cannot start /bin/missing", prompt=prompt)
+    command(b"run echo from recovery", b"\nfrom recovery\n", prompt=prompt)
+    command(b"run /bin/ls /sbin", b"init", prompt=prompt)
+    command(b"usershell", b"jOS user shell")
+    command(b"exit", b"/bin/sh exited (status 0)", prompt=prompt)
 
 
 def main(image, arch):

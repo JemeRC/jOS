@@ -6,7 +6,8 @@ The [normal run targets](../README.md#alpha-vi33-system-preview) use a separate
 VirtIO disk as `/`. The boot image contains the bootloader and kernel.
 [The image tool](../tools/root_image.py) uses exclusive creation, checks
 existing disks and never formats them. If validation fails, the VM starts
-without that disk so the kernel can offer jShell in RAM.
+without that disk. The kernel starts init and the user shell in RAM.
+This temporary session loses all changes on reboot.
 
 The kernel requires exactly one dedicated GPT partition named `jOS Root`.
 A new image contains only an empty `JOS.NEW` file. The installer creates

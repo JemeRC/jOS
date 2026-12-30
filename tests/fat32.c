@@ -331,7 +331,10 @@ static void root_test(const char* path, const char* mode, int ro) {
     }
     int ready = system_mount();
     if (strcmp(mode,"root-write") && strcmp(mode,"root-read") && strcmp(mode,"root-reuse")) {
-        assert(!ready && !sim.writes);
+        assert(!sim.writes);
+        int partial = !strcmp(mode,"root-partial") || !strcmp(mode,"root-fresh-ro");
+        assert(ready == !partial);
+        if (ready) assert(!vfs_stat("/bin/sh",&st) && !vfs_stat("/sbin/init",&st));
         if (!strcmp(mode,"root-partial")) {
             assert(!vfs_stat("/keep.txt",&st) && !vfs_stat("/JOS.NEW",&st));
         } else if (strcmp(mode,"root-fresh-ro")) {

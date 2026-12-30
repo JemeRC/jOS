@@ -22,6 +22,7 @@
 #include <lib/klog.h>
 #include <drivers/core/device.h>
 #include <fs/vfs.h>
+#include <exec/exec.h>
 #include <lib/string.h>
 #include <lib/panic.h>
 
@@ -78,6 +79,8 @@ static void demo_worker(void* arg) {
 static void cmd_help(void) {
     kprintf("jOS jShell commands:\n");
     kprintf("  help          Show this command list\n");
+    kprintf("  usershell     Start /bin/sh with an embedded fallback\n");
+    kprintf("  run CMD ...   Run a user program by name or absolute path\n");
     kprintf("  cpuinfo       Show CPU capabilities and active FP context\n");
     kprintf("  df            List FAT32 mounts and free space\n");
     kprintf("  mount [-r] /dev/partition /directory\n");
@@ -134,11 +137,42 @@ static void recovery_storage(UINT32 argc, char* argv[]) {
     else kprintf("[OK] %s\n",cmd);
 }
 
+static void run_user(UINT32 argc, char* argv[], int shell) {
+    if ((shell && argc != 1) || (!shell && argc < 2)) {
+        kprintf("Usage: usershell | run PROGRAM [args...]\n");
+        return;
+    }
+    const char* args[KSH_MAX_ARGS];
+    char path[KSH_LINE_MAX + 6];
+    const char* program = shell ? "/bin/sh" : argv[1];
+    if (*program != '/') {
+        kformat(path,sizeof(path),"/bin/%s",program);
+        program = path;
+    }
+    args[0] = program;
+    for (UINT32 i = 2; i < argc; ++i) args[i-1] = argv[i];
+    int pid, status;
+    int rc = exec_spawn_argv(program,program,shell ? 1 : (int)argc-1,args,0,&pid);
+    if (rc != EXEC_OK && shell) {
+        kprintf("/bin/sh: %s. Trying embedded shell.\n",exec_strerror(rc));
+        rc = exec_rescue_shell(&pid);
+    }
+    if (rc != EXEC_OK) {
+        kprintf("Cannot start %s (%s)\n",program,exec_strerror(rc));
+        return;
+    }
+    if (task_join_code(pid,&status)) kprintf("%s exited (status %d)\n",program,status);
+    else kprintf("Cannot wait for %s\n",program);
+    if (vfs_sync()) kprintf("sync failed\n");
+}
+
 static void jShell_dispatch(UINT32 argc, char* argv[]) {
     const char* cmd = argv[0];
 
     if (strcmp(cmd, "help") == 0) {
         cmd_help();
+    } else if (!strcmp(cmd,"usershell") || !strcmp(cmd,"run")) {
+        run_user(argc,argv,!strcmp(cmd,"usershell"));
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         char buf[256];
         cpu_snapshot(buf, sizeof(buf));

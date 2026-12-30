@@ -67,13 +67,11 @@ static int ram_root(VfsNode* dev) {
     VfsNode* root = tmpfs_create_root();
     if (!root || vfs_mount("/",root) || vfs_mkdir("/dev") || vfs_mount("/dev",dev))
         PANIC("Cannot initialize RAM filesystem");
-#if JOS_DEBUG
+#if !JOS_DEBUG
+    if (vfs_mkdir("/mnt") || vfs_mkdir("/tmp") || vfs_mkdir("/home")) return 0;
+#endif
     if (vfs_mkdir("/bin") || vfs_mkdir("/sbin")) return 0;
     return install_user_bins();
-#else
-    if (vfs_mkdir("/mnt")) klog_warn("boot","Cannot create /mnt");
-    return 0;
-#endif
 }
 
 #if !JOS_DEBUG
@@ -114,19 +112,17 @@ int system_mount(void) {
 #else
     int rc = vfs_mount_root();
     if (rc != 1) {
-        klog_warn("boot","No usable jOS root (%d), RAM recovery only",rc);
+        klog_warn("boot","No usable jOS root (%d), running in RAM. Files will be lost on reboot",rc);
         return ram_root(dev);
     }
-    if (!prepare_system()) {
-        klog_error("boot","Root setup incomplete, preserving existing contents");
-        return 0;
-    }
+    int ready = prepare_system();
+    if (!ready) klog_error("boot","Root setup incomplete, preserving existing contents");
     VfsNode* tmp = tmpfs_create_root();
     if (!tmp || vfs_mount("/tmp",tmp) || vfs_mount("/dev",dev)) {
         klog_error("boot","Cannot mount /tmp or /dev");
         return 0;
     }
     klog_info("boot","Mounted FAT32 root");
-    return 1;
+    return ready;
 #endif
 }

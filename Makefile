@@ -506,7 +506,7 @@ define start_vm
 	@set --; if python3 -B tools/root_image.py "$(ROOT_IMAGE)"; then \
 		set -- $(ROOT_FLAGS) -drive "if=none,id=system,file=$(ROOT_IMAGE),format=raw" \
 			-device $(ROOT_DEVICE),drive=system$(if $(filter x86_64,$(ROOT_ARCH)),$(ROOT_PCI)); \
-	else echo "Root unavailable, starting RAM recovery" >&2; fi; \
+	else echo "Root unavailable, starting temporary RAM system" >&2; fi; \
 	exec $(QEMU_CMD) "$$@"
 endef
 else
