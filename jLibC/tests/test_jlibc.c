@@ -2,8 +2,8 @@
 // ==============================================================================
 // jLibC Host-Side Unit Test Suite (ASan + UBSan)
 // Target:      Host Linux (compiled WITHOUT -Iinclude and WITHOUT host_prefix.h)
-// Description: Exercises ctype, string, alloc, strto, algo, snprintf, and sscanf
-//              edge cases against the j_-prefixed object files.
+// Description: Exercises ctype, string, alloc, strto, algo, snprintf, sscanf,
+//              libgen, inttypes, and getopt edge cases against j_-prefixed objects.
 // ==============================================================================
 
 #include <ctype.h>
@@ -22,6 +22,15 @@
 #define J_RAND_MAX  0x7FFFFFFF
 
 typedef struct { int quot; int rem; } j_div_t;
+typedef struct { intmax_t quot; intmax_t rem; } j_imaxdiv_t;
+
+// Layout-identical mirror of struct option from jLibC/include/getopt.h.
+struct j_option {
+    const char* name;
+    int         has_arg;
+    int*        flag;
+    int         val;
+};
 
 int* __jlibc_errno_location(void);
 #define g_j_errno (*__jlibc_errno_location())
@@ -96,6 +105,26 @@ extern int     j_rand(void);
 extern int j_snprintf(char* str, size_t size, const char* fmt, ...);
 extern int j_sscanf(const char* str, const char* fmt, ...);
 
+extern char* j_basename(char* path);
+extern char* j_dirname(char* path);
+
+extern intmax_t    j_imaxabs(intmax_t j);
+extern j_imaxdiv_t j_imaxdiv(intmax_t numer, intmax_t denom);
+extern intmax_t    j_strtoimax(const char* s, char** end, int base);
+extern uintmax_t   j_strtoumax(const char* s, char** end, int base);
+extern intmax_t    j_wcstoimax(const wchar_t* s, wchar_t** end, int base);
+extern uintmax_t   j_wcstoumax(const wchar_t* s, wchar_t** end, int base);
+
+extern char* j_optarg;
+extern int   j_optind;
+extern int   j_opterr;
+extern int   j_optopt;
+extern int   j_getopt(int argc, char* const argv[], const char* optstring);
+extern int   j_getopt_long(int argc, char* const argv[], const char* optstring,
+                           const struct j_option* longopts, int* longindex);
+extern int   j_getopt_long_only(int argc, char* const argv[], const char* optstring,
+                                const struct j_option* longopts, int* longindex);
+
 #define CHECK(cond, msg)                                                      \
     do {                                                                      \
         if (!(cond)) {                                                        \
@@ -162,6 +191,11 @@ static int test_string(void) {
     CHECK(buf[2] == '\0' && buf[5] == '\0' && buf[6] == 'X', "strncpy pad");
     j_strncat(buf, "12345", 3);
     CHECK(j_strcmp(buf, "hi123") == 0, "strncat");
+    CHECK(j_strnlen("abcdef", 3) == 3U && j_strnlen("ab", 5) == 2U, "strnlen");
+    CHECK(j_strcpy(buf, "ab") == buf && j_strcat(buf, "cd") == buf &&
+          j_strcmp(buf, "abcd") == 0, "strcpy/strcat");
+    CHECK(j_strncmp("abcd", "abxy", 2) == 0 && j_strncmp("abcd", "abxy", 3) < 0,
+          "strncmp");
     CHECK(j_strxfrm(NULL, "abc", 0) == 3U, "strxfrm query len");
 
     CHECK(j_strspn("123ab", "0123456789") == 3U, "strspn");
@@ -255,6 +289,18 @@ static int test_strto_and_algo(void) {
           g_j_errno == J_ERANGE && *end == '\0', "strtol overflow");
 
     g_j_errno = 0;
+    CHECK(j_strtoll("-9223372036854775808", &end, 10) == LLONG_MIN &&
+          g_j_errno == 0 && *end == '\0', "strtoll LLONG_MIN");
+
+    g_j_errno = 0;
+    CHECK(j_strtoull("18446744073709551615", &end, 10) == ULLONG_MAX &&
+          g_j_errno == 0 && *end == '\0', "strtoull ULLONG_MAX");
+
+    g_j_errno = 0;
+    CHECK(j_strtoull("18446744073709551616", &end, 10) == ULLONG_MAX &&
+          g_j_errno == J_ERANGE && *end == '\0', "strtoull overflow");
+
+    g_j_errno = 0;
     CHECK(j_strtoul("0xdeadBEEF", &end, 0) == 0xDEADBEEFUL && g_j_errno == 0,
           "strtoul hex");
     CHECK(j_atoi("  -123x") == -123, "atoi");
@@ -324,17 +370,262 @@ static int test_printf_scanf(void) {
     return 0;
 }
 
+static int test_libgen(void) {
+    char empty[] = "";
+    CHECK(j_strcmp(j_basename(NULL), ".") == 0, "basename NULL");
+    CHECK(j_strcmp(j_basename(empty), ".") == 0, "basename empty");
+    CHECK(j_strcmp(j_dirname(NULL), ".") == 0, "dirname NULL");
+    CHECK(j_strcmp(j_dirname(empty), ".") == 0, "dirname empty");
+
+    char p1[] = "/";
+    char p2[] = "///";
+    char p3[] = "usr";
+    char p4[] = "usr/";
+    char p5[] = "/usr/lib";
+    char p6[] = "/usr/lib///";
+    char p7[] = "/usr";
+    char p8[] = "a/b/c";
+    char p9[] = "./foo";
+    CHECK(j_strcmp(j_basename(p1), "/") == 0, "basename /");
+    CHECK(j_strcmp(j_basename(p2), "/") == 0, "basename ///");
+    CHECK(j_strcmp(j_basename(p3), "usr") == 0, "basename usr");
+    CHECK(j_strcmp(j_basename(p4), "usr") == 0, "basename usr/");
+    CHECK(j_strcmp(j_basename(p5), "lib") == 0, "basename /usr/lib");
+    CHECK(j_strcmp(j_basename(p6), "lib") == 0, "basename /usr/lib///");
+    CHECK(j_strcmp(j_basename(p7), "usr") == 0, "basename /usr");
+    CHECK(j_strcmp(j_basename(p8), "c") == 0, "basename a/b/c");
+    CHECK(j_strcmp(j_basename(p9), "foo") == 0, "basename ./foo");
+
+    char d1[] = "/";
+    char d2[] = "///";
+    char d3[] = "usr";
+    char d4[] = "usr/";
+    char d5[] = "/usr";
+    char d6[] = "///usr";
+    char d7[] = "/usr/";
+    char d8[] = "/usr/lib";
+    char d9[] = "/usr/lib/";
+    char d10[] = "/usr///lib";
+    char d11[] = "a/b/c";
+    char d12[] = "./foo";
+    CHECK(j_strcmp(j_dirname(d1), "/") == 0, "dirname /");
+    CHECK(j_strcmp(j_dirname(d2), "/") == 0, "dirname ///");
+    CHECK(j_strcmp(j_dirname(d3), ".") == 0, "dirname usr");
+    CHECK(j_strcmp(j_dirname(d4), ".") == 0, "dirname usr/");
+    CHECK(j_strcmp(j_dirname(d5), "/") == 0, "dirname /usr");
+    CHECK(j_strcmp(j_dirname(d6), "/") == 0, "dirname ///usr");
+    CHECK(j_strcmp(j_dirname(d7), "/") == 0, "dirname /usr/");
+    CHECK(j_strcmp(j_dirname(d8), "/usr") == 0, "dirname /usr/lib");
+    CHECK(j_strcmp(j_dirname(d9), "/usr") == 0, "dirname /usr/lib/");
+    CHECK(j_strcmp(j_dirname(d10), "/usr") == 0, "dirname /usr///lib");
+    CHECK(j_strcmp(j_dirname(d11), "a/b") == 0, "dirname a/b/c");
+    CHECK(j_strcmp(j_dirname(d12), ".") == 0, "dirname ./foo");
+    return 0;
+}
+
+static int test_inttypes(void) {
+    CHECK(j_imaxabs(INTMAX_C(-42)) == 42, "imaxabs neg");
+    CHECK(j_imaxabs(0) == 0 && j_imaxabs(INTMAX_MAX) == INTMAX_MAX, "imaxabs pos");
+
+    j_imaxdiv_t q1 = j_imaxdiv(-17, 5);
+    j_imaxdiv_t q2 = j_imaxdiv(17, -5);
+    j_imaxdiv_t q3 = j_imaxdiv(-17, -5);
+    CHECK(q1.quot == -3 && q1.rem == -2, "imaxdiv -17/5");
+    CHECK(q2.quot == -3 && q2.rem == 2, "imaxdiv 17/-5");
+    CHECK(q3.quot == 3 && q3.rem == -2, "imaxdiv -17/-5");
+
+    char* end = NULL;
+    g_j_errno = 0;
+    CHECK(j_strtoimax("  -9223372036854775808", &end, 10) == INTMAX_MIN &&
+          g_j_errno == 0 && *end == '\0', "strtoimax INTMAX_MIN");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("9223372036854775807", &end, 10) == INTMAX_MAX &&
+          g_j_errno == 0 && *end == '\0', "strtoimax INTMAX_MAX");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("9223372036854775808", &end, 10) == INTMAX_MAX &&
+          g_j_errno == J_ERANGE, "strtoimax overflow");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("-9223372036854775809", &end, 10) == INTMAX_MIN &&
+          g_j_errno == J_ERANGE, "strtoimax underflow");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("0x1f", &end, 0) == 31 && g_j_errno == 0 && *end == '\0',
+          "strtoimax hex");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("0xz", &end, 0) == 0 && j_strcmp(end, "xz") == 0 &&
+          g_j_errno == 0, "strtoimax 0xz");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("010", &end, 0) == 8 && g_j_errno == 0, "strtoimax octal");
+    g_j_errno = 0;
+    CHECK(j_strtoimax("  +zZ", &end, 36) == 1295 && g_j_errno == 0, "strtoimax base36");
+    g_j_errno = 0;
+    const char* bad = "123";
+    CHECK(j_strtoimax(bad, &end, 1) == 0 && g_j_errno == J_EINVAL && end == bad,
+          "strtoimax bad base");
+    g_j_errno = 0;
+    const char* nod = "abc";
+    CHECK(j_strtoimax(nod, &end, 10) == 0 && g_j_errno == 0 && end == nod,
+          "strtoimax no digits");
+
+    g_j_errno = 0;
+    CHECK(j_strtoumax("18446744073709551615", &end, 10) == UINTMAX_MAX &&
+          g_j_errno == 0, "strtoumax UINTMAX_MAX");
+    g_j_errno = 0;
+    CHECK(j_strtoumax("18446744073709551616", &end, 10) == UINTMAX_MAX &&
+          g_j_errno == J_ERANGE, "strtoumax overflow");
+    g_j_errno = 0;
+    CHECK(j_strtoumax("-1", &end, 10) == UINTMAX_MAX && g_j_errno == 0,
+          "strtoumax -1 wrap");
+    g_j_errno = 0;
+    CHECK(j_strtoumax("-18446744073709551616", &end, 10) == UINTMAX_MAX &&
+          g_j_errno == J_ERANGE, "strtoumax neg overflow");
+    g_j_errno = 0;
+    CHECK(j_strtoumax("0Xff", &end, 16) == 255U && g_j_errno == 0, "strtoumax 0Xff");
+    g_j_errno = 0;
+    CHECK(j_strtoumax("0x", &end, 16) == 0U && j_strcmp(end, "x") == 0 &&
+          g_j_errno == 0, "strtoumax 0x");
+
+    wchar_t* wend = NULL;
+    g_j_errno = 0;
+    CHECK(j_wcstoimax(L" -9223372036854775808", &wend, 10) == INTMAX_MIN &&
+          g_j_errno == 0 && *wend == L'\0', "wcstoimax INTMAX_MIN");
+    g_j_errno = 0;
+    CHECK(j_wcstoimax(L"0xDEADz", &wend, 0) == 0xDEAD && g_j_errno == 0 &&
+          *wend == L'z', "wcstoimax hex stop");
+    g_j_errno = 0;
+    CHECK(j_wcstoimax(L"999999999999999999999999", &wend, 10) == INTMAX_MAX &&
+          g_j_errno == J_ERANGE, "wcstoimax overflow");
+    g_j_errno = 0;
+    CHECK(j_wcstoimax(L"010", &wend, 0) == 8 && g_j_errno == 0, "wcstoimax octal");
+    g_j_errno = 0;
+    const wchar_t* wbad = L"123";
+    CHECK(j_wcstoimax(wbad, &wend, 37) == 0 && g_j_errno == J_EINVAL &&
+          wend == wbad, "wcstoimax bad base");
+    g_j_errno = 0;
+    CHECK(j_wcstoumax(L"18446744073709551615", &wend, 10) == UINTMAX_MAX &&
+          g_j_errno == 0, "wcstoumax UINTMAX_MAX");
+    g_j_errno = 0;
+    CHECK(j_wcstoumax(L"-2", &wend, 10) == (UINTMAX_MAX - 1U) && g_j_errno == 0,
+          "wcstoumax -2 wrap");
+    return 0;
+}
+
+static int test_getopt(void) {
+    j_opterr = 0;
+
+    // Short options: bundled, separate arg, attached arg, stop at non-option.
+    char* argv1[] = { "prog", "-ab", "-o", "file", "-cval", "pos1", "-a", NULL };
+    j_optind = 0;
+    CHECK(j_getopt(7, argv1, "abo:c:") == 'a' && j_optarg == NULL, "getopt -a");
+    CHECK(j_getopt(7, argv1, "abo:c:") == 'b' && j_optarg == NULL, "getopt -b");
+    CHECK(j_getopt(7, argv1, "abo:c:") == 'o' && j_strcmp(j_optarg, "file") == 0,
+          "getopt -o file");
+    CHECK(j_getopt(7, argv1, "abo:c:") == 'c' && j_strcmp(j_optarg, "val") == 0,
+          "getopt -cval");
+    CHECK(j_getopt(7, argv1, "abo:c:") == -1 && j_optind == 5 &&
+          j_strcmp(argv1[j_optind], "pos1") == 0, "getopt stop pos1");
+
+    // Optional argument (::) attached vs omitted.
+    char* argv2[] = { "prog", "-d123", "-d", "rest", NULL };
+    j_optind = 0;
+    CHECK(j_getopt(4, argv2, "d::") == 'd' && j_strcmp(j_optarg, "123") == 0,
+          "getopt -d123");
+    CHECK(j_getopt(4, argv2, "d::") == 'd' && j_optarg == NULL, "getopt -d");
+    CHECK(j_getopt(4, argv2, "d::") == -1 && j_optind == 3, "getopt rest");
+
+    // Silent mode (leading ':') and non-silent missing arg.
+    char* argv3[] = { "prog", "-x", "-o", NULL };
+    j_optind = 0;
+    CHECK(j_getopt(3, argv3, ":o:") == '?' && j_optopt == 'x', "getopt unknown");
+    CHECK(j_getopt(3, argv3, ":o:") == ':' && j_optopt == 'o', "getopt missing ':'");
+    CHECK(j_getopt(3, argv3, ":o:") == -1, "getopt end 3");
+
+    char* argv4[] = { "prog", "-o", NULL };
+    j_optind = 0;
+    CHECK(j_getopt(2, argv4, "o:") == '?' && j_optopt == 'o', "getopt missing '?'");
+
+    // Return-nonopt mode ('-') and explicit "--" terminator.
+    char* argv5[] = { "prog", "pos", "-a", "--", "-b", NULL };
+    j_optind = 0;
+    CHECK(j_getopt(5, argv5, "-a") == 1 && j_strcmp(j_optarg, "pos") == 0,
+          "getopt nonopt");
+    CHECK(j_getopt(5, argv5, "-a") == 'a' && j_optarg == NULL, "getopt -a after pos");
+    CHECK(j_getopt(5, argv5, "-a") == -1 && j_optind == 4 &&
+          j_strcmp(argv5[j_optind], "-b") == 0, "getopt --");
+
+    // Long options: prefix, ambiguous, exact, =arg, next arg, optional, flag, errors.
+    static int enabled = 0;
+    const struct j_option lopts[] = {
+        { "verbose", 0, NULL,     'v' },
+        { "output",  1, NULL,     'o' },
+        { "color",   2, NULL,     'c' },
+        { "alpha",   0, NULL,     'A' },
+        { "alpine",  0, NULL,     'P' },
+        { "enable",  0, &enabled,  7  },
+        { NULL,      0, NULL,      0  }
+    };
+    int lidx = -1;
+    char* argv6[] = {
+        "prog", "--verb", "--alp", "--alpha", "--output=out.txt",
+        "--output", "next.txt", "--color", "--color=always",
+        "--enable", "--verbose=1", "--unknown", "--output", NULL
+    };
+    j_optind = 0;
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'v' && lidx == 0,
+          "long abbrev");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == '?' && j_optopt == 0,
+          "long ambiguous");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'A' && lidx == 3,
+          "long exact");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'o' &&
+          j_strcmp(j_optarg, "out.txt") == 0 && lidx == 1, "long eq arg");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'o' &&
+          j_strcmp(j_optarg, "next.txt") == 0 && lidx == 1, "long next arg");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'c' &&
+          j_optarg == NULL && lidx == 2, "long opt absent");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 'c' &&
+          j_strcmp(j_optarg, "always") == 0 && lidx == 2, "long opt present");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == 0 &&
+          enabled == 7 && lidx == 5, "long flag");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == '?' && j_optopt == 'v',
+          "long unexpected arg");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == '?' && j_optopt == 0,
+          "long unknown");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == ':' && j_optopt == 'o',
+          "long missing arg");
+    CHECK(j_getopt_long(13, argv6, ":vo:c::", lopts, &lidx) == -1, "long end");
+
+    // getopt_long_only: single-dash long match + fallback to short options.
+    char* argv7[] = { "prog", "-verb", "-ab", "-z", NULL };
+    j_optind = 0;
+    lidx = -1;
+    CHECK(j_getopt_long_only(4, argv7, ":ab", lopts, &lidx) == 'v' && lidx == 0,
+          "long_only -verb");
+    CHECK(j_getopt_long_only(4, argv7, ":ab", lopts, &lidx) == 'a',
+          "long_only fallback -a");
+    CHECK(j_getopt_long_only(4, argv7, ":ab", lopts, &lidx) == 'b',
+          "long_only fallback -b");
+    CHECK(j_getopt_long_only(4, argv7, ":ab", lopts, &lidx) == '?' && j_optopt == 'z',
+          "long_only unknown -z");
+    CHECK(j_getopt_long_only(4, argv7, ":ab", lopts, &lidx) == -1, "long_only end");
+
+    j_opterr = 1;
+    return 0;
+}
+
 int main(void) {
     if (test_ctype() != 0)           return 1;
     if (test_string() != 0)          return 2;
     if (test_alloc() != 0)           return 3;
     if (test_strto_and_algo() != 0)  return 4;
     if (test_printf_scanf() != 0)    return 5;
+    if (test_libgen() != 0)          return 6;
+    if (test_inttypes() != 0)        return 7;
+    if (test_getopt() != 0)          return 8;
 
     int line = test_runtime();
     if (line != 0) {
         fprintf(stderr, "[FAIL] tests/test_runtime.c:%d\n", line);
-        return 6;
+        return 9;
     }
     printf("[OK] jLibC host unit tests passed under ASan + UBSan\n");
     return 0;

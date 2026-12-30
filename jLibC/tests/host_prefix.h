@@ -102,6 +102,40 @@
 #define vfscanf       j_vfscanf
 #define vsscanf       j_vsscanf
 
+// assert.h
+// __jlibc_assert_fail is already prefixed internally and does not collide with glibc.
+
+// dirent.h
+#define opendir       j_opendir
+#define fdopendir     j_fdopendir
+#define readdir       j_readdir
+#define closedir      j_closedir
+#define rewinddir     j_rewinddir
+#define telldir       j_telldir
+#define seekdir       j_seekdir
+#define dirfd         j_dirfd
+
+// getopt.h
+#define optarg           j_optarg
+#define optind           j_optind
+#define opterr           j_opterr
+#define optopt           j_optopt
+#define getopt           j_getopt
+#define getopt_long      j_getopt_long
+#define getopt_long_only j_getopt_long_only
+
+// inttypes.h
+#define imaxabs       j_imaxabs
+#define imaxdiv       j_imaxdiv
+#define strtoimax     j_strtoimax
+#define strtoumax     j_strtoumax
+#define wcstoimax     j_wcstoimax
+#define wcstoumax     j_wcstoumax
+
+// libgen.h
+#define basename      j_basename
+#define dirname       j_dirname
+
 // The host supplies only the syscall boundary. All library modules run.
 #define JOS_SYSCALL_DISPATCH j_test_syscall
 #define open          j_open

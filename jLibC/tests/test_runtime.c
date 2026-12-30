@@ -1,7 +1,14 @@
+// File: ./jLibC/tests/test_runtime.c
 // Exercise the real jLibC interfaces with a deterministic, in-memory jOS ABI.
 // This file is compiled with the public headers and host_prefix.h, like jLibC.
 #include <internal/syscalls.h>
+#include <assert.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <inttypes.h>
+#include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +21,18 @@ static const char* cwd = "/";
 static char file[64], output[32];
 static size_t pos, length, written, reads;
 static int opened, created, spawned, prompt_seen, named, fail_write;
+
+static const SysDirent dir_entries[] = {
+    { .ino = 10, .type = SYS_NODE_FILE, .size = 12, .name = "alpha.txt" },
+    { .ino = 11, .type = SYS_NODE_DIR,  .size = 0,  .name = "sub" },
+    { .ino = 12, .type = SYS_NODE_DEV,  .size = 0,  .name = "console" },
+    { .ino = 13, .type = SYS_NODE_PIPE, .size = 0,  .name = "fifo" },
+    { .ino = 14, .type = 99U,           .size = 0,
+      .name = "012345678901234567890123456789012345678901234567890123456789012" },
+};
+#define DIR_ENTRY_COUNT (sizeof(dir_entries) / sizeof(dir_entries[0]))
+static size_t dir_pos;
+static int dir_opened, dir_fail_read;
 
 static long metadata(SysStat* st, UINT64 ino, UINT32 type, UINT64 size) {
     *st = (SysStat){ .ino = ino, .type = type, .size = size };
@@ -92,6 +111,7 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
                 return metadata((SysStat*)b, 4, SYS_NODE_FILE, length);
             return SYS_ERR_NOENT;
         case SYS_FSTAT:
+            if (a == 7 && dir_opened) return metadata((SysStat*)b, 1, SYS_NODE_DIR, 0);
             if (a == 8 || a == 9) return metadata((SysStat*)b, 77, SYS_NODE_PIPE, 0);
             if (a == 0) return metadata((SysStat*)b, 5, SYS_NODE_DEV, 0);
             if (a == 1 || a == 6) return metadata((SysStat*)b, 2, SYS_NODE_DEV, 0);
@@ -103,6 +123,13 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             named = 0;
             return SYS_OK;
         case SYS_OPEN:
+            if (!strcmp(path, "/dir")) {
+                if (!created) return SYS_ERR_NOENT;
+                if (dir_opened) return SYS_ERR_MFILE;
+                dir_opened = 1;
+                dir_pos = 0;
+                return 7;
+            }
             if (!strncmp(path, "/tmp_", 5) && (b & O_EXCL)) {
                 if (named) return SYS_ERR_EXIST;
                 named = 1;
@@ -116,9 +143,20 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             if (b & O_TRUNC) length = 0;
             return 3;
         case SYS_CLOSE:
+            if (a == 7 && dir_opened) {
+                dir_opened = 0;
+                return SYS_OK;
+            }
             if (a != 3 || !opened) return SYS_ERR_BADF;
             opened = 0;
             return SYS_OK;
+        case SYS_READDIR:
+            if (a != 7 || !dir_opened) return SYS_ERR_BADF;
+            if (!b) return SYS_ERR_FAULT;
+            if (dir_fail_read) return SYS_ERR_INVAL;
+            if (dir_pos >= DIR_ENTRY_COUNT) return 0;
+            *(SysDirent*)b = dir_entries[dir_pos++];
+            return 1;
         case SYS_WRITE: {
             if (a == 9) return SYS_ERR_PIPE;
             if (a != 1 && (a != 3 || !opened)) return SYS_ERR_BADF;
@@ -150,6 +188,15 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             pos += c;
             return (long)c;
         case SYS_SEEK: {
+            if (a == 7) {
+                if (!dir_opened) return SYS_ERR_BADF;
+                long base = c == SEEK_CUR ? (long)dir_pos
+                          : c == SEEK_END ? (long)DIR_ENTRY_COUNT : 0;
+                if ((long)b < -base || (long)b > (long)DIR_ENTRY_COUNT - base)
+                    return SYS_ERR_INVAL;
+                dir_pos = (size_t)(base + (long)b);
+                return (long)dir_pos;
+            }
             if (a != 3 || !opened) return SYS_ERR_BADF;
             long base = c == SEEK_CUR ? (long)pos : c == SEEK_END ? (long)length : 0;
             if ((long)b < -base || (long)b > (long)sizeof(file) - base) return SYS_ERR_INVAL;
@@ -170,6 +217,162 @@ long j_test_syscall(UINT64 nr, UINT64 a, UINT64 b, UINT64 c,
             return 42;
         default: return SYS_ERR_NOSYS;
     }
+}
+
+static int test_assert_header(void) {
+    static_assert(sizeof(intmax_t) >= 8U, "intmax_t must be at least 64 bits");
+    static_assert(sizeof(struct dirent) > _JLIBC_DIRENT_NAME_MAX, "dirent layout");
+
+    int hits = 0;
+#undef NDEBUG
+#include <assert.h>
+    assert(++hits == 1);
+    CHECK(hits == 1);
+
+#define NDEBUG
+#include <assert.h>
+    assert(0);
+    assert(++hits == 999);
+    CHECK(hits == 1);
+
+#undef NDEBUG
+#include <assert.h>
+    assert(++hits == 2);
+    CHECK(hits == 2);
+    return 0;
+}
+
+static int test_inttypes_macros(void) {
+    char buf[64];
+    int64_t  s64 = INT64_MIN;
+    uint64_t u64 = UINT64_MAX;
+    CHECK(snprintf(buf, sizeof(buf), "%" PRId64 " %" PRIx64,
+                   s64, (uint64_t)0xCAFEBABEULL) > 0);
+    CHECK(!strcmp(buf, "-9223372036854775808 cafebabe"));
+    CHECK(snprintf(buf, sizeof(buf), "%" PRIu64 " %" PRIX64,
+                   u64, (uint64_t)0xDEADBEEFULL) > 0);
+    CHECK(!strcmp(buf, "18446744073709551615 DEADBEEF"));
+
+    int64_t  rs = 0;
+    uint64_t ru = 0, rx = 0;
+    CHECK(sscanf("-42 18446744073709551615 0xfeed",
+                 "%" SCNd64 " %" SCNu64 " %" SCNx64, &rs, &ru, &rx) == 3);
+    CHECK(rs == -42 && ru == UINT64_MAX && rx == 0xFEEDU);
+
+    intmax_t  smax = (intmax_t)INT64_C(-123456789012345);
+    uintmax_t umax = 0;
+    CHECK(snprintf(buf, sizeof(buf), "%" PRIdMAX, smax) > 0);
+    CHECK(!strcmp(buf, "-123456789012345"));
+    CHECK(sscanf("42", "%" SCNuMAX, &umax) == 1 && umax == 42U);
+
+    uintptr_t pval = (uintptr_t)0x123456789ABCULL;
+    uintptr_t rptr = 0;
+    CHECK(snprintf(buf, sizeof(buf), "%" PRIxPTR, pval) > 0);
+    CHECK(!strcmp(buf, "123456789abc"));
+    CHECK(sscanf(buf, "%" SCNxPTR, &rptr) == 1 && rptr == pval);
+
+    int_fast32_t f32 = -77, rf32 = 0;
+    CHECK(snprintf(buf, sizeof(buf), "%" PRIdFAST32, f32) > 0 && !strcmp(buf, "-77"));
+    CHECK(sscanf(buf, "%" SCNdFAST32, &rf32) == 1 && rf32 == -77);
+
+    uint_least16_t l16 = 54321U, rl16 = 0;
+    CHECK(snprintf(buf, sizeof(buf), "%" PRIuLEAST16, l16) > 0 && !strcmp(buf, "54321"));
+    CHECK(sscanf(buf, "%" SCNuLEAST16, &rl16) == 1 && rl16 == 54321U);
+    return 0;
+}
+
+static int test_dirent_runtime(void) {
+    CHECK(!opendir(NULL) && errno == EFAULT);
+    CHECK(!opendir("") && errno == ENOENT);
+    CHECK(!opendir("/missing") && errno == ENOENT);
+    CHECK(!opendir("data") && errno == ENOTDIR && !opened);
+    CHECK(!fdopendir(-1) && errno == EBADF);
+    CHECK(!fdopendir(27) && errno == EBADF);
+    CHECK(!fdopendir(6) && errno == ENOTDIR);
+    CHECK(closedir(NULL) == -1 && errno == EBADF);
+    CHECK(!readdir(NULL) && errno == EBADF);
+    CHECK(telldir(NULL) == -1L && errno == EBADF);
+    CHECK(dirfd(NULL) == -1 && errno == EBADF);
+    rewinddir(NULL);
+    seekdir(NULL, 0);
+
+    DIR* dp = opendir("/dir");
+    CHECK(dp && dirfd(dp) == 7 && telldir(dp) == 0L);
+
+    const unsigned char want_types[DIR_ENTRY_COUNT] = {
+        DT_REG, DT_DIR, DT_CHR, DT_FIFO, DT_UNKNOWN
+    };
+    for (size_t i = 0; i < DIR_ENTRY_COUNT; i++) {
+        struct dirent* ent = readdir(dp);
+        CHECK(ent != NULL);
+        CHECK(ent->d_ino == (ino_t)dir_entries[i].ino);
+        CHECK(ent->d_type == want_types[i]);
+        CHECK(ent->d_off == (off_t)(i + 1U));
+        CHECK(ent->d_reclen == (unsigned short)sizeof(struct dirent));
+        CHECK(!strcmp(ent->d_name, dir_entries[i].name));
+        CHECK(telldir(dp) == (long)(i + 1U));
+    }
+
+    // End-of-directory must return NULL without altering errno.
+    errno = ERANGE;
+    CHECK(!readdir(dp) && errno == ERANGE);
+
+    // Invalid and out-of-range seeks must leave position and errno unchanged.
+    seekdir(dp, -1L);
+    CHECK(telldir(dp) == (long)DIR_ENTRY_COUNT);
+    errno = ERANGE;
+    seekdir(dp, 999L);
+    CHECK(telldir(dp) == (long)DIR_ENTRY_COUNT && errno == ERANGE);
+
+    // Valid seekdir() and rewinddir().
+    seekdir(dp, 2L);
+    struct dirent* ent = readdir(dp);
+    CHECK(ent && ent->d_type == DT_CHR && !strcmp(ent->d_name, "console"));
+    CHECK(telldir(dp) == 3L);
+
+    rewinddir(dp);
+    CHECK(telldir(dp) == 0L);
+    ent = readdir(dp);
+    CHECK(ent && ent->d_type == DT_REG && !strcmp(ent->d_name, "alpha.txt"));
+
+    // Propagate kernel readdir error.
+    dir_fail_read = 1;
+    CHECK(!readdir(dp) && errno == EINVAL);
+    dir_fail_read = 0;
+
+    CHECK(closedir(dp) == 0 && !dir_opened);
+
+    // Direct fdopendir() ownership transfer.
+    int dfd = open("/dir", O_RDONLY);
+    CHECK(dfd == 7 && dir_opened);
+    dp = fdopendir(dfd);
+    CHECK(dp && dirfd(dp) == 7);
+    ent = readdir(dp);
+    CHECK(ent && !strcmp(ent->d_name, "alpha.txt"));
+    CHECK(closedir(dp) == 0 && !dir_opened);
+    return 0;
+}
+
+static int test_header_smoke(void) {
+    char p[] = "/dir/alpha.txt";
+    char d[] = "/dir/alpha.txt";
+    CHECK(!strcmp(basename(p), "alpha.txt"));
+    CHECK(!strcmp(dirname(d), "/dir"));
+
+    const struct option opts[] = {
+        { "flag", no_argument,       NULL, 'f' },
+        { "name", required_argument, NULL, 'n' },
+        { "opt",  optional_argument, NULL, 'o' },
+        { NULL,   0,                 NULL,  0  }
+    };
+    char* argv[] = { "t", "--flag", "--name=ok", NULL };
+    optind = 0;
+    opterr = 0;
+    CHECK(getopt_long(3, argv, "fn:o::", opts, NULL) == 'f');
+    CHECK(getopt_long(3, argv, "fn:o::", opts, NULL) == 'n' && !strcmp(optarg, "ok"));
+    CHECK(getopt_long(3, argv, "fn:o::", opts, NULL) == -1);
+    opterr = 1;
+    return 0;
 }
 
 int test_runtime(void) {
@@ -260,5 +463,11 @@ int test_runtime(void) {
     CHECK(fread(text, 1, 3, fp) == 3 && !memcmp(text, "abc", 3));
     CHECK(freopen(NULL, "w+", fp) == fp && length == 0 && pos == 0);
     CHECK(!fclose(fp) && !opened && !named);
+
+    int rc;
+    if ((rc = test_assert_header()) != 0)   return rc;
+    if ((rc = test_inttypes_macros()) != 0) return rc;
+    if ((rc = test_dirent_runtime()) != 0)  return rc;
+    if ((rc = test_header_smoke()) != 0)    return rc;
     return 0;
 }

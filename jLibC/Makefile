@@ -105,9 +105,13 @@ help:
 
 # --- Library Source Lists ---
 JLIBC_SRCS = \
+	$(SOURCE_DIR)/assert/assert.c \
 	$(SOURCE_DIR)/ctype/ctype.c \
+	$(SOURCE_DIR)/dirent/dirent.c \
 	$(SOURCE_DIR)/errno/errno.c \
 	$(SOURCE_DIR)/fcntl/fcntl.c \
+	$(SOURCE_DIR)/getopt/getopt.c \
+	$(SOURCE_DIR)/libgen/libgen.c \
 	$(SOURCE_DIR)/stdio/file.c \
 	$(SOURCE_DIR)/stdio/io.c \
 	$(SOURCE_DIR)/stdio/printf.c \
