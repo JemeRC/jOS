@@ -351,6 +351,16 @@ static void root_test(const char* path, const char* mode, int ro) {
     cpu_caps.arch = "test";
     int ready = system_mount();
     if (ready) test_proc();
+    if (!strcmp(mode,"root-cut-mirror") || !strcmp(mode,"root-cut-data")) {
+        assert(ready && !vfs_open("/home/pending",CREATE,&f));
+        // Four zero fills, primary FAT, second FAT, first payload write.
+        sim.fail_write = sim.writes + (!strcmp(mode,"root-cut-mirror") ? 6 : 7);
+        UINT8 data[2048] = {1};
+        assert(vfs_write(f,data,sizeof(data)) == VFS_ERR_IO);
+        assert(!vfs_close(f) && vfs_sync() == VFS_ERR_IO);
+        save_image(path);
+        return;
+    }
     if (strcmp(mode,"root-write") && strcmp(mode,"root-read") && strcmp(mode,"root-reuse")) {
         assert(!sim.writes);
         int partial = !strcmp(mode,"root-partial") || !strcmp(mode,"root-fresh-ro");

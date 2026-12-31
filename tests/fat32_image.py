@@ -8,6 +8,7 @@ import tempfile
 from storage_image import gpt_image
 
 import root_image
+import check_root as recovery
 from root_image import SECTORS, START, SIZE, BASE, FAT, DATA, END, CLUSTERS
 
 
@@ -104,6 +105,54 @@ def verify(data, expected, home=False, root=False):
 SYSTEM_PROGRAMS = ("/sbin/init", "/bin/sh", "/bin/cat", "/bin/ls", "/bin/echo", "/bin/sleep")
 
 
+def check_recovery(executable, disk, installed, files):
+    output = disk.with_name("recovered.img")
+    assert recovery.check(disk)[::2] == (0, False)
+    for mode in ("root-cut-mirror", "root-cut-data"):
+        disk.write_bytes(installed)
+        subprocess.run([executable, str(disk), mode], check=True)
+        broken = disk.read_bytes()
+        assert recovery.check(disk)[0] == 4
+        try:
+            recovery.check(disk, disk)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError("Recovery accepted an existing destination")
+        recovery.check(disk, output)
+        assert disk.read_bytes() == broken
+        verify(output.read_bytes(), {**files, "/home/pending": b""}, root=True)
+        subprocess.run([executable, str(output), "root-read"], check=True)
+        output.unlink()
+
+    # Ambiguous live chains, cycles, bad markers, foreign GPTs and
+    # corrupt FSInfo are outside the scope of automatic recovery.
+    second = FAT + root_image.TABLE*512
+    for pos, value in ((second+8, 0), (FAT+8, 2), (second+4000, 0x0ffffff7),
+                       (1024, 0), (BASE+512, 0)):
+        damaged = bytearray(installed)
+        struct.pack_into("<I", damaged, pos, value)
+        if pos == FAT+8:
+            struct.pack_into("<I", damaged, second+8, value)
+        disk.write_bytes(damaged)
+        try:
+            recovery.check(disk, output)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted damaged live data")
+        assert not output.exists() and disk.read_bytes() == damaged
+
+    stale = bytearray(installed)
+    struct.pack_into("<I", stale, BASE+512+488, 0)
+    disk.write_bytes(stale)
+    assert recovery.check(disk)[2]
+    recovery.check(disk, output)
+    verify(output.read_bytes(), files, root=True)
+    assert disk.read_bytes() == stale
+    print("Interrupted FAT32 writes recovered on separate images, ambiguous repairs refused")
+
+
 def check_root(executable, disk):
     def run(mode):
         subprocess.run([executable, str(disk), "root-" + mode], check=True)
@@ -128,6 +177,7 @@ def check_root(executable, disk):
     files = {path: b"jOS ELF" for path in SYSTEM_PROGRAMS}
     files["/home/note"] = b"jOS persists\n"
     verify(before, files, root=True)
+    check_recovery(executable, disk, before, files)
     print("FAT32 system install, reboot, RAM overlays and recovery checks passed")
 
 

@@ -61,14 +61,18 @@ def fat_image(name):
     return disk
 
 
-def check_layout(data, name):
+def check_geometry(data, name):
     original = fat_image(name)
     if (len(data) != len(original) or data[:BASE+512] != original[:BASE+512]
             or data[END:] != original[END:]
             or data[BASE+6*512:BASE+7*512] != original[BASE+6*512:BASE+7*512]):
         raise ValueError(f"Unexpected GPT or boot sectors. Expected a separate {name} image.")
+
+
+def check_layout(data, name):
+    check_geometry(data, name)
     if data[FAT:FAT+TABLE*512] != data[FAT+TABLE*512:DATA]:
-        raise ValueError("The FAT mirrors differ")
+        raise ValueError("The FAT mirrors differ. Inspect the stopped VM image with tools/check_root.py")
 
 
 ROOT_NAME = "jOS Root"
