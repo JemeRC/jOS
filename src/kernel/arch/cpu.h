@@ -13,6 +13,16 @@
 
 #include <bootinfo.h>
 
+#if defined(__aarch64__)
+#define ARCH_NAME "aarch64"
+#elif defined(__x86_64__)
+#define ARCH_NAME "x86_64"
+#elif defined(__riscv) || defined(__riscv__)
+#define ARCH_NAME "riscv64"
+#else
+#error "Unsupported architecture"
+#endif
+
 
 // ==============================================================================
 // 0. CORE CPU LIFECYCLE AND INTERRUPT CONTROL
@@ -21,6 +31,9 @@
 // Configures CPU-level trap/exception handling (e.g. GDT/IDT on x86_64,
 // VBAR_EL1 on AArch64, stvec on RISC-V) while keeping interrupts masked.
 void arch_cpu_init(void);
+
+// Called with interrupts disabled when switching to a new task.
+void arch_set_kernel_stack(UINT64 top);
 
 // Disables maskable hardware interrupts on the current CPU core so critical
 // paths (such as kernel panic output) cannot be preempted or interleaved.

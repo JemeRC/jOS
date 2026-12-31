@@ -1,30 +1,30 @@
-/* File: ./src/kernel/linker_aa64.ld */
+/* File: ./src/kernel/arch/riscv64/kernel.ld */
 /* ==============================================================================
- * jOS AArch64 Kernel Linker Script
- * Target:      AArch64 (ELF64 Little-Endian, Higher-Half TTBR1)
- * Description: Maps virtual addresses (VMA) in the top -2 GiB TTBR1 range down
- *              to physical load addresses (LMA) starting at 0x40080000 (QEMU
- *              'virt' RAM base 0x40000000 + 512 KiB offset). Aligns .text,
- *              .rodata, and .data/.bss strictly to 4 KiB pages for VMM rights.
+ * jOS RISC-V 64 Kernel Linker Script
+ * Target:      RISC-V 64 (ELF64 Little-Endian, Higher-Half Sv39/Sv48)
+ * Description: Higher-half Sv48/Sv39 virtual layout (VMA 0xFFFFFFFF80200000 ->
+ *              LMA 0x80200000, leaving room below at 0x80000000 for OpenSBI on
+ *              QEMU 'virt'). Aligns .text, .rodata, and .data/.bss strictly to
+ *              4 KiB page boundaries so vmm.c can apply RX / RO+NX / RW+NX.
  * ============================================================================== */
 
 /* Entry symbol executed by the bootloader after jumping into the kernel. */
 ENTRY(_start)
 
 /* Output ELF binary format and target machine architecture. */
-OUTPUT_FORMAT(elf64-littleaarch64)
-OUTPUT_ARCH(aarch64)
+OUTPUT_FORMAT(elf64-littleriscv)
+OUTPUT_ARCH(riscv)
 
-/* Constant VMA - LMA delta: 0xFFFFFFFF80080000 - 0xFFFFFFFF40000000 = 0x40080000. */
-KERNEL_VIRT_OFFSET = 0xFFFFFFFF40000000;
+/* Constant VMA - LMA delta: 0xFFFFFFFF80200000 - 0xFFFFFFFF00000000 = 0x80200000. */
+KERNEL_VIRT_OFFSET = 0xFFFFFFFF00000000;
 
 SECTIONS
 {
     /* ==========================================================================
      * 0. KERNEL BASE ADDRESS
      * ==========================================================================
-     * Higher-half virtual address (QEMU virt physical 0x40080000). */
-    . = 0xFFFFFFFF80080000;
+     * Higher-half virtual address (QEMU virt RAM base 0x80000000 + 2 MiB = 0x80200000). */
+    . = 0xFFFFFFFF80200000;
     _kernel_start = .;
 
     /* ==========================================================================
@@ -46,8 +46,8 @@ SECTIONS
     /* ==========================================================================
      * 2. READ-ONLY DATA (.rodata : Read-Only + NX)
      * ==========================================================================
-     * Separated onto its own 4 KiB page(s) so writes to constants or strings
-     * trigger a Data Abort instead of silently corrupting kernel memory. */
+     * Includes .srodata (RISC-V small read-only data). Separated onto its own
+     * 4 KiB page(s) so writes to constants trigger a Store Page Fault. */
     _rodata_start = .;
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {
@@ -62,8 +62,8 @@ SECTIONS
     /* ==========================================================================
      * 3. WRITABLE DATA & BSS (.data + .bss : Read + Write + NX)
      * ==========================================================================
-     * Initialized globals (plus GOT if emitted) followed by zero-initialized
-     * static storage. Both share RW+NX permissions inside [_data_start, _data_end). */
+     * Includes .sdata/.sbss (RISC-V GP-relative small data) and GOT entries if
+     * emitted. All share RW+NX permissions inside [_data_start, _data_end). */
     _data_start = .;
     .data : AT(ADDR(.data) - KERNEL_VIRT_OFFSET) ALIGN(0x1000)
     {

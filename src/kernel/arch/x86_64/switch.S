@@ -50,4 +50,16 @@ arch_task_entry_trampoline:
     hlt
     jmp 1b
 
+// void arch_fpu_save(ArchFpuState* state [%rdi]) — 16-byte aligned, 512 B
+.global arch_fpu_save
+arch_fpu_save:
+    fxsave64 (%rdi)
+    ret
+
+// void arch_fpu_restore(const ArchFpuState* state [%rdi]) — 16-byte aligned, 512 B
+.global arch_fpu_restore
+arch_fpu_restore:
+    fxrstor64 (%rdi)
+    ret
+
 .section .note.GNU-stack,"",@progbits

@@ -148,6 +148,9 @@ void gdt_init(void) {
 
 // Updates TSS.rsp0 so hardware switches to the active task's kernel stack
 // when taking an interrupt, exception, or 'int 0x80' syscall from Ring 3.
+// Single CPU. Move the entry stack and scratch slot to per-CPU storage for SMP.
+UINT64 x86_syscall_stack;
 void gdt_set_rsp0(UINT64 rsp0) {
+    x86_syscall_stack = rsp0;
     g_tss.rsp0 = rsp0;
 }

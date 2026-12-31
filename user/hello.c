@@ -13,8 +13,12 @@ static int g_bss_val;
 static char g_rbuf[64];
 
 int alpha_v_smoke(void);
+int fp_smoke(int child);
 
 int main(int argc, char** argv) {
+    int child = argc == 2 && !u_strcmp(argv[1], "--fp-child");
+    int fp_status = fp_smoke(child);
+    if (child || fp_status) return fp_status;
     if (g_data_val != 40) return 10;
     if (g_bss_val != 0)   return 11;
 

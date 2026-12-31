@@ -11,7 +11,9 @@
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/irq.h>
+#include <arch/user_abi.h>
 #include <lib/kprintf.h>
+#include <lib/klog.h>
 #include <lib/panic.h>
 #include <sched/task.h>
 #include <syscall/syscall.h>
@@ -152,7 +154,16 @@ void idt_init(void) {
 // CR3, control registers, and all general-purpose registers, then halts forever.
 void x86_64_exception_dispatch(InterruptFrame* f) {
     // Software syscall gate (int $0x80): rax=num, rdi/rsi/rdx/r10/r8/r9=args.
-    if (f->vector == 0x80ULL) {
+    if (f->vector == 0x80ULL || f->vector == 0x100ULL) {
+        // Linux i386 int 0x80 is outside the supported 64-bit ABI.
+        if (f->vector == 0x100ULL) {
+            if (f->rip >= ARCH_USER_LIMIT || f->rsp >= ARCH_USER_LIMIT)
+                task_exit_code(139);
+            if (task_current()->abi != ABI_LINUX) task_exit_code(126);
+        } else if (task_current()->abi == ABI_LINUX) {
+            f->rax = (UINT64)-38L;
+            return;
+        }
         long ret = syscall_dispatch_from_user(f->rax,
                                               f->rdi, f->rsi, f->rdx,
                                               f->r10, f->r8,  f->r9);
@@ -175,7 +186,7 @@ void x86_64_exception_dispatch(InterruptFrame* f) {
         const char* tname = cur ? cur->name : "user";
         UINT32 tid = cur ? cur->id : 0U;
         UINT64 cr2 = (f->vector == 14ULL) ? read_cr2() : 0ULL;
-        kprintf("[USER FAULT] x86_64 pid=%u name='%s' vec=%llu (%s) "
+        klog_warn("trap", "[USER FAULT] x86_64 pid=%u name='%s' vec=%llu (%s) "
                 "rip=0x%016llx err=0x%llx cr2=0x%016llx -> killed\n",
                 tid, tname,
                 (unsigned long long)f->vector,

@@ -78,7 +78,7 @@ int time_arch_init(UINT64 hhdm_offset, UINT32 tick_hz) {
     // until kernel_main() calls arch_enable_interrupts()).
     enable_stie();
 
-    kprintf("[OK] RISC-V 64 timer armed (freq=%llu Hz, tick=%u Hz, irq=%u, step=%llu)\n",
+    boot_trace("[OK] RISC-V 64 timer armed (freq=%llu Hz, tick=%u Hz, irq=%u, step=%llu)\n",
             (unsigned long long)RV_TIMEBASE_HZ,
             tick_hz,
             RV_IRQ_STIMER,

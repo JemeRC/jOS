@@ -2,20 +2,29 @@
 // ==============================================================================
 // jOS Device Filesystem (devfs) Implementation
 // Target:      Architecture-agnostic (Kernel)
-// Description: Provides static /dev/null, /dev/zero, and /dev/console nodes.
+// Description: Provides character devices and per-open diagnostic snapshots.
 //              Console reads block on drivers/input.h until at least 1 byte
 //              arrives, then drain any queued bytes without blocking.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <fs/devfs.h>
+#include <fs/block_nodes.h>
 #include <drivers/input.h>
 #include <sched/task.h>
 #include <lib/console.h>
+#include <lib/string.h>
+#include <lib/klog.h>
+#include <drivers/core/device.h>
+#include <fs/snapshot.h>
 
 #define DEVFS_INO_ROOT    100000ULL
 #define DEVFS_INO_NULL    100001ULL
 #define DEVFS_INO_ZERO    100002ULL
 #define DEVFS_INO_CONSOLE 100003ULL
+#define DEVFS_INO_KMSG    100004ULL
+#define DEVFS_INO_DEVICES 100005ULL
+#define DEVFS_INO_CPUINFO 100006ULL
 
 static VfsNode g_dev_root;
 static VfsNode g_dev_null;
@@ -91,13 +100,28 @@ static long dev_console_write(VfsNode* node, UINT64 offset, const void* buf, UIN
     return (long)len;
 }
 
+static size_t log_snapshot(char* data, size_t capacity) {
+    return klog_snapshot(data, capacity, LOG_DEBUG);
+}
+
+static int snapshot_open(UINT64 ino, VfsNode** out) {
+    if (ino == DEVFS_INO_KMSG)
+        return snapshot_create(ino, KLOG_CAPACITY, log_snapshot, out);
+    if (ino == DEVFS_INO_CPUINFO)
+        return snapshot_create(ino, 512, cpu_snapshot, out);
+    return snapshot_create(ino, DEVICE_CAPACITY, devices_snapshot, out);
+}
+
 static int devfs_lookup(VfsNode* dir, const char* name, VfsNode** out) {
     (void)dir;
     VfsNode* target = 0;
     if (devfs_str_eq(name, "null"))         target = &g_dev_null;
     else if (devfs_str_eq(name, "zero"))    target = &g_dev_zero;
     else if (devfs_str_eq(name, "console")) target = &g_dev_console;
-
+    else if (devfs_str_eq(name, "kmsg"))    return snapshot_open(DEVFS_INO_KMSG, out);
+    else if (devfs_str_eq(name, "cpuinfo")) return snapshot_open(DEVFS_INO_CPUINFO, out);
+    else if (devfs_str_eq(name, "devices")) return snapshot_open(DEVFS_INO_DEVICES, out);
+    else target = block_lookup(name);
     if (!target) return VFS_ERR_NOENT;
     vfs_node_ref(target);
     *out = target;
@@ -112,10 +136,13 @@ static int devfs_readdir(VfsNode* dir, UINT64 index, VfsDirent* out) {
     if (index == 0ULL)      { name = "null";    ino = DEVFS_INO_NULL; }
     else if (index == 1ULL) { name = "zero";    ino = DEVFS_INO_ZERO; }
     else if (index == 2ULL) { name = "console"; ino = DEVFS_INO_CONSOLE; }
-    else                    { return 0; }
+    else if (index == 3ULL) { name = "kmsg";    ino = DEVFS_INO_KMSG; }
+    else if (index == 4ULL) { name = "devices"; ino = DEVFS_INO_DEVICES; }
+    else if (index == 5ULL) { name = "cpuinfo"; ino = DEVFS_INO_CPUINFO; }
+    else return block_readdir(index - 6, out);
 
     out->ino  = ino;
-    out->type = VFS_NODE_DEV;
+    out->type = (ino == DEVFS_INO_KMSG || ino == DEVFS_INO_DEVICES || ino == DEVFS_INO_CPUINFO) ? VFS_NODE_FILE : VFS_NODE_DEV;
     out->size = 0ULL;
     devfs_str_copy(out->name, name);
     return 1;
@@ -155,6 +182,7 @@ VfsNode* devfs_create_root(void) {
         vfs_node_init(&g_dev_null,    DEVFS_INO_NULL,    VFS_NODE_DEV, 0666U, &g_dev_null_ops,    0);
         vfs_node_init(&g_dev_zero,    DEVFS_INO_ZERO,    VFS_NODE_DEV, 0666U, &g_dev_zero_ops,    0);
         vfs_node_init(&g_dev_console, DEVFS_INO_CONSOLE, VFS_NODE_DEV, 0666U, &g_dev_console_ops, 0);
+        block_nodes_init();
         g_devfs_ready = 1;
     }
     return &g_dev_root;

@@ -102,7 +102,7 @@ int arch_input_init(UINT64 hhdm_offset) {
 
     arch_irq_restore(flags);
 
-    kprintf("[OK] RISC-V 64 NS16550A RX armed (plic_src=%u, s_irq=%u)\n",
+    boot_trace("[OK] RISC-V 64 NS16550A RX armed (plic_src=%u, s_irq=%u)\n",
             PLIC_UART0_IRQ, RV_IRQ_SEXT);
     return 1;
 }

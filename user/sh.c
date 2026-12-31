@@ -46,9 +46,18 @@ int sh_error(const char* cmd, const char* path, long err) {
         case SYS_ERR_BUSY: diagnostic("resource busy"); break;
         case SYS_ERR_NOTEMPTY: diagnostic("directory not empty"); break;
         case SYS_ERR_NAMETOOLONG: diagnostic("name too long"); break;
+        case SYS_ERR_NOSPC: diagnostic("no space left on device"); break;
+        case SYS_ERR_FBIG: diagnostic("file too large"); break;
         case SYS_ERR_NOMEM: diagnostic("out of memory"); break;
         case SYS_ERR_INVAL: diagnostic("invalid argument or executable"); break;
         case SYS_ERR_MFILE: diagnostic("too many open files"); break;
+        case SYS_ERR_ARCH: diagnostic("executable architecture mismatch"); break;
+        case SYS_ERR_ABI: diagnostic("Linux mode requires ELF64"); break;
+        case SYS_ERR_ANDROID: diagnostic("Android runtime unavailable"); break;
+        case SYS_ERR_IOS: diagnostic("iOS runtime unavailable"); break;
+        case SYS_ERR_DARWIN: diagnostic("Mach-O requires a Darwin runtime"); break;
+        case SYS_ERR_INSTALLER: diagnostic("Windows Installer database, installation unavailable"); break;
+        case SYS_ERR_WINRT: diagnostic("unsupported Windows image or import"); break;
         case SYS_ERR_PIPE: diagnostic("broken pipe"); break;
         default: diagnostic("I/O error");
     }
@@ -142,7 +151,17 @@ int main(int argc, char** argv) {
     static Command stages[SH_STAGES];
     if (sys_getcwd(sh_cwd, sizeof(sh_cwd)) < 0) return 1;
     sh_env_refresh();
-    if (!sh_var("HOME")) sys_env_set("HOME", "/");
+    if (!sh_var("HOME")) {
+        SysFsInfo info;
+        const char* home = "/";
+        for (UINT64 i = 0; sys_call6(SYS_FSINFO,i,(UINT64)&info,0,0,0,0) == 1; ++i) {
+            if (!u_strcmp(info.path,"/home")) {
+                home = "/home";
+                break;
+            }
+        }
+        sys_env_set("HOME",home);
+    }
     if (!sh_var("PATH")) sys_env_set("PATH", "/bin");
     if (!sh_var("USER")) sys_env_set("USER", "jos");
     sh_env_refresh();

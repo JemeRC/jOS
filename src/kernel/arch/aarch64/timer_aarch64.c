@@ -107,7 +107,7 @@ int time_arch_init(UINT64 hhdm_offset, UINT32 tick_hz) {
     gicv2_set_priority(AA64_IRQ_CNTV, 0x80U);
     gicv2_enable_irq(AA64_IRQ_CNTV);
 
-    kprintf("[OK] AArch64 CNTV timer armed (freq=%llu Hz, tick=%u Hz, irq=%u, step=%llu)\n",
+    boot_trace("[OK] AArch64 CNTV timer armed (freq=%llu Hz, tick=%u Hz, irq=%u, step=%llu)\n",
             (unsigned long long)g_cntfrq,
             tick_hz,
             AA64_IRQ_CNTV,

@@ -8,6 +8,7 @@
 //              because changing SP safely requires pure assembly.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <arch/cpu.h>
 #include <arch/aarch64/exceptions.h>
 
@@ -16,10 +17,25 @@
 // 0. INITIALIZATION AND INTERRUPT MASKING
 // ==============================================================================
 
+extern void arch_fpu_reset(void);
+
+static void fpu_init_cpu(void) {
+    UINT64 cpacr;
+    __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
+    cpacr |= (3ULL << 20);                 // FPEN = 0b11 (allow EL1 + EL0)
+    __asm__ volatile("msr cpacr_el1, %0\n\tisb" : : "r"(cpacr) : "memory");
+    arch_fpu_reset();
+}
+
 // Silences all asynchronous exceptions/interrupts first, then installs the
 // EL1 vector table so any subsequent fault lands cleanly in our panic handler.
 void arch_cpu_init(void) {
     arch_disable_interrupts();
+    UINT64 pfr0, isar0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    cpu_caps = cpu_aarch64(pfr0, isar0);
+    if (cpu_caps.fp) fpu_init_cpu();
     aa64_exceptions_init();
 }
 
@@ -78,4 +94,9 @@ void arch_halt_forever(void) {
     while (1) {
         __asm__ __volatile__("wfi");
     }
+}
+
+// The trap path manages the kernel stack directly.
+void arch_set_kernel_stack(UINT64 top) {
+    (void)top;
 }

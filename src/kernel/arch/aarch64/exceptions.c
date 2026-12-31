@@ -10,6 +10,7 @@
 #include <arch/aarch64/exceptions.h>
 #include <arch/aarch64/gicv2.h>
 #include <lib/kprintf.h>
+#include <lib/klog.h>
 #include <lib/panic.h>
 #include <sched/task.h>
 #include <syscall/syscall.h>
@@ -115,7 +116,7 @@ void aa64_exception_dispatch(Aa64ExceptionFrame* f) {
         Task* cur = task_current();
         const char* tname = cur ? cur->name : "user";
         UINT32 tid = cur ? cur->id : 0U;
-        kprintf("[USER FAULT] aarch64 pid=%u name='%s' vec=%llu ec=0x%02llx (%s) "
+        klog_warn("trap", "[USER FAULT] aarch64 pid=%u name='%s' vec=%llu ec=0x%02llx (%s) "
                 "elr=0x%016llx far=0x%016llx -> killed\n",
                 tid, tname,
                 (unsigned long long)f->vector_id,

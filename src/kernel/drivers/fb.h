@@ -64,7 +64,7 @@ UINT32 fb_height(void);
 // Returns the pixel width of one glyph from the built-in bitmap font (8 px).
 UINT32 fb_font_width(void);
 
-// Returns the pixel height of one glyph from the built-in bitmap font (8 px).
+// Returns the pixel height of one glyph from the built-in bitmap font (16 px).
 UINT32 fb_font_height(void);
 
 
@@ -83,7 +83,8 @@ void fb_fill_rect(UINT32 x, UINT32 y, UINT32 w, UINT32 h, UINT32 color);
 // Paints the entire visible screen with a single solid color.
 void fb_clear(UINT32 color);
 
-// Draws one ASCII character bitmap at (x, y) with foreground and background colors.
+// Draws one character bitmap (ASCII 0x20..0x7E or full-block 0x7F) at (x, y)
+// with foreground and background colors.
 void fb_draw_char(char c, UINT32 x, UINT32 y, UINT32 fg, UINT32 bg);
 
 // Shifts the screen contents upward by the given number of pixel rows and fills

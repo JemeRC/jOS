@@ -49,8 +49,11 @@ static void aa64_pl011_irq_handler(UINT32 irq, void* ctx) {
 
     if (!g_pl011) return;
 
-    aa64_pl011_drain_rx(1);
+    // Acknowledge BEFORE draining. A byte that arrives after the drain then
+    // raises a fresh interrupt; clearing afterwards would erase it and, with
+    // the 1-byte holding register full, no further RX interrupt would follow.
     g_pl011[PL011_ICR] = PL011_IMSC_RXIM | PL011_IMSC_RTIM;
+    aa64_pl011_drain_rx(1);
 }
 
 int arch_input_init(UINT64 hhdm_offset) {
@@ -79,14 +82,14 @@ int arch_input_init(UINT64 hhdm_offset) {
     g_pl011[PL011_IFLS]  = 0U;
     g_pl011[PL011_CR]    = PL011_CR_ENABLE;
 
+    g_pl011[PL011_ICR]  = 0x7FFU;   // Same order as the IRQ handler.
     aa64_pl011_drain_rx(0);
-    g_pl011[PL011_ICR]  = 0x7FFU;
     g_pl011[PL011_IMSC] = PL011_IMSC_RXIM | PL011_IMSC_RTIM;
 
     gicv2_enable_irq(PL011_INTID);
 
     arch_irq_restore(flags);
 
-    kprintf("[OK] AArch64 PL011 RX armed (intid=%u)\n", PL011_INTID);
+    boot_trace("[OK] AArch64 PL011 RX armed (intid=%u)\n", PL011_INTID);
     return 1;
 }

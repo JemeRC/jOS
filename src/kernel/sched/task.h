@@ -12,12 +12,34 @@
 #define SCHED_TASK_H
 
 #include <syscall_abi.h>
+#include <image.h>
+#include <stddef.h>
 
+// Only the boot task can create PID 1. This bit is rejected by SYS_SPAWN.
+#define TASK_SPAWN_INIT (1U << 31)
 #define SCHED_MAX_TASKS          32U
 #define SCHED_DEFAULT_STACK_SIZE (16U * 1024U)
 #define SCHED_DEFAULT_QUANTUM    2U   // 2 ticks = 20 ms at 100 Hz
 #define TASK_NAME_MAX            64U
 #define TASK_MAX_FDS             16U
+
+#if defined(__x86_64__)
+#define ARCH_FPU_STATE_SIZE 512U   // FXSAVE64 / FXRSTOR64 area
+#elif defined(__aarch64__)
+#define ARCH_FPU_STATE_SIZE 528U   // q0-q31 (512 B) + FPCR (8 B) + FPSR (8 B)
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#define ARCH_FPU_STATE_SIZE 272U   // f0-f31 (256 B) + fcsr (8 B) + pad (8 B)
+#else
+#error "Unsupported architecture for FPU/SIMD context state"
+#endif
+
+typedef struct __attribute__((aligned(16))) {
+    UINT8 bytes[ARCH_FPU_STATE_SIZE];
+} ArchFpuState;
+
+typedef char task_chk_fpu_align[(_Alignof(ArchFpuState) >= 16U) ? 1 : -1];
+typedef char task_chk_fpu_size[((sizeof(ArchFpuState) == ARCH_FPU_STATE_SIZE) &&
+                                ((ARCH_FPU_STATE_SIZE % 16U) == 0U)) ? 1 : -1];
 
 typedef enum {
     TASK_UNUSED = 0,
@@ -49,6 +71,7 @@ struct Task {
     SysEnvVar       env[SYS_ENV_MAX];
     int             background;         // No access to interactive input
     int             interrupted;        // Delivered only at a user return boundary
+    ProcessABI      abi;                // Fixed before the first user instruction
     int             pipeline;           // Member of a multi-command pipeline
     int             pipe_wait;          // Interruptible pipe wait, with IRQs masked
     Task*           waiting_child;
@@ -58,6 +81,7 @@ struct Task {
     UINT8*          stack_base;         // Heap-allocated base (NULL for boot task)
     UINT64          stack_size;
     UINT64          kstack_top;         // Top of kernel stack (for Ring3/EL0/U-mode traps)
+    ArchFpuState    fpu;                // Eagerly saved/restored FPU/SIMD state
 
     UINT64          as_root_phys;       // Isolated user page-table root (0 = kernel)
     UINT64          user_brk;           // First byte past the process heap
@@ -77,6 +101,7 @@ struct Task {
 
     Task*           wait_next;          // Next blocked task in WaitQueue FIFO
     WaitQueue*      waiting_on;         // Queue this task is blocked on (NULL if unqueued)
+    WaitQueue       child_exit;         // Parent waiting for any user child
     WaitQueue       join_waiters;       // Tasks blocked in task_join() for this task
     UINT32          joiner_count;       // Prevents reaping while joiners hold a reference
 };
@@ -88,7 +113,8 @@ int    sched_is_ready(void);
 int    task_create(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_detached(const char* name, TaskEntry entry, void* arg, UINT64 stack_size);
 int    task_create_user(const char* name, UINT64 as_root_phys,
-                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags);
+                        UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags,
+                        ProcessABI abi);
 
 extern void arch_enter_user_mode(UINT64 entry, UINT64 user_sp, UINT64 kstack_top);
 
@@ -103,6 +129,8 @@ int    task_join(int tid);
 int    task_join_code(int tid, int* out_code);
 void   task_reap_dead(void);
 int    task_cwd_in_use(const char* path);
+int    task_cwd_under(const char* path, UINT64 mount_len);
+int    task_wait_any(int nohang);   // -1 no child, 0 running, >0 ready to join
 int    task_child_status(int tid);  // -1 invalid, 0 running, 1 exited
 int    task_interrupt_child(int tid);
 int    task_interrupt_foreground(void);
@@ -117,6 +145,7 @@ Task*  task_current(void);
 UINT64 task_get_kstack_top(const Task* t);
 UINT64 sched_get_total_switches(void);
 void   sched_dump_tasks(void);
+size_t sched_snapshot(char* buf, size_t capacity);
 
 // ---- Per-task VFS file descriptor helpers ----
 int             task_fd_init_stdio(Task* t);
@@ -147,6 +176,12 @@ UINT32 wq_wake_all(WaitQueue* wq);
 
 // ---- Architecture hooks (implemented in arch/*/switch.S) ----
 void   arch_context_switch(UINT64* old_sp, UINT64 new_sp);
+#if defined(__riscv)
+void   arch_fpu_save_f(ArchFpuState* state);
+void   arch_fpu_restore_f(const ArchFpuState* state);
+#endif
+void   arch_fpu_save(ArchFpuState* state);
+void   arch_fpu_restore(const ArchFpuState* state);
 UINT64 arch_task_stack_init(UINT64 stack_top, void (*trampoline)(void));
 
 #endif

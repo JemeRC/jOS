@@ -8,6 +8,7 @@
 //              file descriptors, and safe stack reclamation after task exit.
 // ==============================================================================
 
+#include <arch/capabilities.h>
 #include <sched/task.h>
 #include <arch/cpu.h>
 #include <arch/time.h>
@@ -19,9 +20,6 @@
 #include <lib/kprintf.h>
 #include <lib/panic.h>
 #include <mm/vmm_arch.h>
-#if defined(__x86_64__)
-#include <arch/x86_64/gdt.h>
-#endif
 
 static Task            g_tasks[SCHED_MAX_TASKS];
 static Task*           g_current         = 0;
@@ -55,7 +53,7 @@ static void task_trampoline_entry(void) {
 }
 
 static void task_reap_dead_locked(void) {
-    for (UINT32 i = 2U; i < SCHED_MAX_TASKS; i++) {
+    for (UINT32 i = 1U; i < SCHED_MAX_TASKS; i++) {
         Task* t = &g_tasks[i];
         if (t->used && t->detached && t->state == TASK_DEAD &&
             t->joiner_count == 0U && t->join_waiters.head == 0 && t != g_current) {
@@ -97,6 +95,18 @@ static Task* pick_next_locked(void) {
     return g_idle_task;
 }
 
+static void task_fpu_init_state(ArchFpuState* st) {
+    memset(st, 0, sizeof(*st));
+#if defined(__x86_64__)
+    // x87 FCW = 0x037F (exceptions masked, 64-bit precision)
+    // SSE MXCSR = 0x1F80 (all SIMD FP exceptions masked, round-to-nearest)
+    UINT16 fcw   = 0x037FU;
+    UINT32 mxcsr = 0x1F80U;
+    memcpy(st->bytes + 0,  &fcw,   sizeof(fcw));
+    memcpy(st->bytes + 24, &mxcsr, sizeof(mxcsr));
+#endif
+}
+
 // Caller MUST hold interrupts disabled (arch_irq_save() or IRQ entry path).
 static void sched_schedule_locked(void) {
     Task* prev = g_current;
@@ -123,10 +133,19 @@ static void sched_schedule_locked(void) {
     next->switches++;
     g_total_switches++;
 
+    if (cpu_caps.fp == CPU_FP_DOUBLE) {
+        arch_fpu_save(&prev->fpu);
+        arch_fpu_restore(&next->fpu);
+    }
+#if defined(__riscv)
+    else if (cpu_caps.fp == CPU_FP_SINGLE) {
+        arch_fpu_save_f(&prev->fpu);
+        arch_fpu_restore_f(&next->fpu);
+    }
+#endif
+
     vmm_arch_activate_user(next->as_root_phys);
-    #if defined(__x86_64__)
-        gdt_set_rsp0(next->kstack_top);
-    #endif
+    arch_set_kernel_stack(next->kstack_top);
 
     arch_context_switch(&prev->sp, next->sp);
 }
@@ -141,6 +160,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     if (stack_size < 4096ULL) {
         stack_size = 4096ULL;
     }
+    if (stack_size > ~0ULL - 15ULL) return -1;
     stack_size = (stack_size + 15ULL) & ~15ULL;
 
     UINT32 slot = SCHED_MAX_TASKS;
@@ -171,6 +191,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     Task* t = &g_tasks[slot];
     UINT32 id = t->id;
     memset(t, 0, sizeof(Task));
+    task_fpu_init_state(&t->fpu);
     t->id           = id;
     t->parent_id    = g_current->id;
     memcpy(t->cwd, g_current->cwd, sizeof(t->cwd));
@@ -187,6 +208,7 @@ static int task_alloc_slot_locked(const char* name, TaskEntry entry, void* arg,
     t->quantum_left = g_quantum_ticks;
     t->exit_code    = 0;
     wq_init(&t->join_waiters);
+    wq_init(&t->child_exit);
     t->sp           = arch_task_stack_init(stack_top, task_trampoline_entry);
     return (int)slot;
 }
@@ -462,14 +484,15 @@ void sched_init(void) {
     boot->kstack_top   = vmm_get_kernel_stack_top();
     boot->quantum_left = g_quantum_ticks;
     boot->switches     = 1ULL;
+    task_fpu_init_state(&boot->fpu);
     g_current          = boot;
 
-    // Slot 1 is the dedicated idle thread (never picked if another task is READY).
-    int idle_tid = task_alloc_slot_locked("idle", idle_entry, 0, 8192ULL, 1U);
-    if (idle_tid != 1) {
+    // Slot 1 stays reserved for init even if debug tasks run before it.
+    int idle_tid = task_alloc_slot_locked("idle", idle_entry, 0, 8192ULL, SCHED_MAX_TASKS-1U);
+    if (idle_tid != (int)SCHED_MAX_TASKS-1) {
         PANIC("SCHED: failed to create idle task");
     }
-    g_idle_task = &g_tasks[1];
+    g_idle_task = &g_tasks[idle_tid];
 
     g_preempt_enabled = 0;
     g_need_resched    = 0;
@@ -477,7 +500,7 @@ void sched_init(void) {
     g_sched_ready     = 1;
 
     arch_irq_restore(flags);
-    kprintf("[OK] Scheduler initialized (max_tasks=%u, default_stack=%llu KiB, quantum=%u ticks)\n",
+    boot_trace("[OK] Scheduler initialized (max_tasks=%u, default_stack=%llu KiB, quantum=%u ticks)\n",
             SCHED_MAX_TASKS,
             (unsigned long long)(SCHED_DEFAULT_STACK_SIZE / 1024ULL),
             g_quantum_ticks);
@@ -521,15 +544,24 @@ static void user_task_trampoline(void* arg) {
 }
 
 int task_create_user(const char* name, UINT64 as_root_phys,
-                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags) {
+                     UINT64 user_entry, UINT64 user_sp, UINT64 kstack_size, UINT32 spawn_flags,
+                     ProcessABI abi) {
     if (!g_sched_ready || as_root_phys == 0ULL || user_entry == 0ULL || user_sp == 0ULL) {
         return -1;
     }
 
     UINT64 flags = arch_irq_save();
     task_reap_dead_locked();
-    int tid = task_alloc_slot_locked(name, user_task_trampoline, 0,
-                                     kstack_size, SCHED_MAX_TASKS);
+    unsigned slot = SCHED_MAX_TASKS;
+    if (spawn_flags & TASK_SPAWN_INIT) {
+        if (spawn_flags != TASK_SPAWN_INIT || g_current != &g_tasks[0] ||
+            g_tasks[1].id != 1 || abi != ABI_JOS) {
+            arch_irq_restore(flags);
+            return -1;
+        }
+        slot = 1;
+    }
+    int tid = task_alloc_slot_locked(name, user_task_trampoline, 0, kstack_size, slot);
     if (tid < 0) {
         arch_irq_restore(flags);
         return -1;
@@ -541,6 +573,7 @@ int task_create_user(const char* name, UINT64 as_root_phys,
     // before FDs 0..2 are wired.
     t->state        = TASK_BLOCKED;
     t->background   = (spawn_flags & SYS_SPAWN_BACKGROUND) || g_current->background;
+    t->abi          = abi;
     t->pipeline     = (spawn_flags & SYS_SPAWN_PIPELINE) != 0;
     t->as_root_phys = as_root_phys;
     t->user_brk     = SYS_HEAP_BASE;
@@ -615,6 +648,9 @@ void task_exit_code(int code) {
     g_current->state     = TASK_DEAD;
     g_need_resched       = 0;
     wq_wake_all_locked(&g_current->join_waiters);
+    Task* parent = &g_tasks[g_current->parent_id % SCHED_MAX_TASKS];
+    if (!g_current->detached && parent->used && parent->id == g_current->parent_id)
+        wq_wake_all_locked(&parent->child_exit);
     sched_schedule_locked();
     arch_halt_forever();
 }
@@ -622,6 +658,33 @@ void task_exit_code(int code) {
 __attribute__((noreturn))
 void task_exit(void) {
     task_exit_code(0);
+}
+
+// Caller holds the VFS namespace lock. Compare whole path components so
+// that /mnt/a and /mnt/abc remain independent. FAT short names fold ASCII.
+static int cwd_matches(const char* cwd, const char* path, UINT64 mount_len) {
+    for (UINT64 i = 0; *path; ++i, ++path, ++cwd) {
+        int fold_case = mount_len && (mount_len == 1 || i > mount_len);
+        char a = *cwd, b = *path;
+        if (fold_case && a >= 'a' && a <= 'z') a -= 'a'-'A';
+        if (fold_case && b >= 'a' && b <= 'z') b -= 'a'-'A';
+        if (a != b) return 0;
+    }
+    return !*cwd || *cwd == '/';
+}
+
+int task_cwd_under(const char* path, UINT64 mount_len) {
+    UINT64 flags = arch_irq_save();
+    int busy = 0;
+    for (UINT32 i = 0; i < SCHED_MAX_TASKS; i++) {
+        const Task* t = &g_tasks[i];
+        if (t->used && t->state != TASK_DEAD && cwd_matches(t->cwd,path,mount_len)) {
+            busy = 1;
+            break;
+        }
+    }
+    arch_irq_restore(flags);
+    return busy;
 }
 
 // Called while VFS serializes directory changes and unlink.
@@ -647,6 +710,30 @@ static Task* user_child_locked(int tid) {
     return t;
 }
 
+// Single-threaded processes own their joinable children until task_join_code.
+int task_wait_any(int nohang) {
+    UINT64 flags = arch_irq_save();
+    for (;;) {
+        int found = 0;
+        for (UINT32 i = 2; i < SCHED_MAX_TASKS; ++i) {
+            Task* child = user_child_locked((int)g_tasks[i].id);
+            if (!child) continue;
+            if (child->state == TASK_DEAD) {
+                int tid = (int)child->id;
+                arch_irq_restore(flags);
+                return tid;
+            }
+            found = 1;
+        }
+        if (!found || nohang || g_current->interrupted) {
+            arch_irq_restore(flags);
+            return found ? 0 : -1;
+        }
+        // Check and enqueue with interrupts masked to avoid missing an exit.
+        wq_wait_locked(&g_current->child_exit);
+    }
+}
+
 int task_child_status(int tid) {
     UINT64 flags = arch_irq_save();
     Task* t = user_child_locked(tid);
@@ -659,7 +746,8 @@ int task_child_status(int tid) {
 // stack or release a process while it holds a filesystem lock.
 static void interrupt_locked(Task* t) {
     t->interrupted = 1;
-    if (t->pipe_wait && t->waiting_on) wq_wake_all_locked(t->waiting_on);
+    if (t->waiting_on && (t->pipe_wait || t->waiting_on == &t->child_exit))
+        wq_wake_all_locked(t->waiting_on);
     if (t->state == TASK_SLEEPING) {
         t->state = TASK_READY;
         t->wake_ms = 0;
@@ -680,10 +768,13 @@ int task_interrupt_child(int tid) {
 
 int task_interrupt_foreground(void) {
     UINT64 flags = arch_irq_save();
-    // The boot task waits for the login shell. Ctrl+C at a prompt belongs
+    // Boot waits for init, which waits for the shell. Ctrl+C at a prompt belongs
     // to the line editor. Otherwise interrupt the innermost waited command.
-    Task* shell = g_tasks[0].waiting_child;
-    Task* t = shell && shell->as_root_phys ? shell->waiting_child : 0;
+    Task* init = g_tasks[0].waiting_child;
+    Task* t = init == &g_tasks[1] ? init->waiting_child : init;
+    // jShell can also wait directly on a command or a new login shell.
+    if (t && (init == &g_tasks[1] || !strcmp(t->name,"/bin/sh")))
+        t = t->waiting_child;
     while (t && t->waiting_child && !t->pipeline) t = t->waiting_child;
     if (t && t->pipeline && !t->background) {
         for (UINT32 i = 2; i < SCHED_MAX_TASKS; i++) {
@@ -707,10 +798,10 @@ void task_check_interrupt(void) {
 }
 
 int task_join_code(int tid, int* out_code) {
-    if (!g_sched_ready || tid < 2) return 0;
+    if (!g_sched_ready || tid < 1 || (tid == 1 && g_current != &g_tasks[0])) return 0;
     UINT64 flags = arch_irq_save();
     Task* t = &g_tasks[(UINT32)tid % SCHED_MAX_TASKS];
-    if (!t->used || t->id != (UINT32)tid || t == g_current || t->detached ||
+    if (!t->used || t == g_idle_task || t->id != (UINT32)tid || t == g_current || t->detached ||
         (g_current->as_root_phys && t->parent_id != g_current->id)) {
         arch_irq_restore(flags);
         return 0;
@@ -844,35 +935,59 @@ static const char* task_state_str(TaskState state) {
 
 typedef struct {
     UINT32      id;
+    UINT32      parent;
     TaskState   state;
     UINT64      switches;
-    UINT64      wake_ms;
     char        name[TASK_NAME_MAX];
 } TaskSnap;
 
-void sched_dump_tasks(void) {
-    TaskSnap snaps[SCHED_MAX_TASKS];
-    UINT32   count = 0U;
+typedef struct {
+    TaskSnap tasks[SCHED_MAX_TASKS];
+    UINT32 count, quantum;
+    UINT64 total_sw;
+    int preempt;
+} SchedSnapshot;
 
-    UINT64 flags    = arch_irq_save();
-    UINT64 total_sw = g_total_switches;
-    UINT32 quantum  = g_quantum_ticks;
-    int    preempt  = g_preempt_enabled;
-
-    for (UINT32 i = 0U; i < SCHED_MAX_TASKS; i++) {
+static void collect_tasks(SchedSnapshot* view) {
+    UINT64 flags = arch_irq_save();
+    view->total_sw = g_total_switches;
+    view->quantum = g_quantum_ticks;
+    view->preempt = g_preempt_enabled;
+    view->count = 0;
+    for (UINT32 i = 0; i < SCHED_MAX_TASKS; ++i) {
         Task* t = &g_tasks[i];
         if (!t->used) continue;
-        snaps[count].id       = t->id;
-        snaps[count].state    = t->state;
-        snaps[count].switches = t->switches;
-        snaps[count].wake_ms  = t->wake_ms;
-        memcpy(snaps[count].name, t->name, sizeof(t->name));
-        count++;
+        TaskSnap* snap = &view->tasks[view->count++];
+        snap->id = t->id;
+        snap->parent = t->parent_id;
+        snap->state = t->state;
+        snap->switches = t->switches;
+        memcpy(snap->name, t->name, sizeof(t->name));
+        snap->name[TASK_NAME_MAX - 1] = 0;
     }
     arch_irq_restore(flags);
+}
 
+size_t sched_snapshot(char* buf, size_t capacity) {
+    SchedSnapshot view;
+    collect_tasks(&view);
+    size_t used = kformat(buf, capacity, "PID PPID STATE SWITCHES NAME\n");
+    for (UINT32 i = 0; i < view.count; ++i) {
+        const TaskSnap* t = &view.tasks[i];
+        used += kformat(buf + used, capacity - used, "%u %u %s %llu %s\n",
+                        t->id, t->parent, task_state_str(t->state),
+                        (unsigned long long)t->switches, t->name);
+    }
+    return used;
+}
+
+void sched_dump_tasks(void) {
+    SchedSnapshot view;
+    collect_tasks(&view);
+    const TaskSnap* snaps = view.tasks;
+    UINT32 count = view.count;
     kprintf("Tasks (%u active | preempt=%d | quantum=%u ticks | switches=%llu):\n",
-            count, preempt, quantum, (unsigned long long)total_sw);
+            count, view.preempt, view.quantum, (unsigned long long)view.total_sw);
     kprintf("  ID  STATE    SWITCHES  NAME\n");
     for (UINT32 i = 0U; i < count; i++) {
         kprintf("  %2u  %s  %llu  %s\n",
