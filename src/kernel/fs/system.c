@@ -95,9 +95,19 @@ static int prepare_system(void) {
         "/bin", "/sbin", "/etc", "/home", "/var", "/dev", "/tmp", "/mnt", "/proc"
     };
     klog_info("boot","Installing jOS on a new root volume");
-    for (unsigned i = 0; i < sizeof(dirs)/sizeof(dirs[0]); ++i)
-        if (vfs_mkdir(dirs[i])) return 0;
-    return install_user_bins() && !vfs_sync() && !vfs_unlink("/JOS.NEW") && !vfs_sync();
+    for (unsigned i = 0; i < sizeof(dirs)/sizeof(dirs[0]); ++i) {
+        rc = vfs_mkdir(dirs[i]);
+        if (rc) {
+            klog_error("boot","Cannot create %s (%d)",dirs[i],rc);
+            return 0;
+        }
+    }
+    if (!install_user_bins()) return 0;
+    rc = vfs_sync();
+    if (!rc) rc = vfs_unlink("/JOS.NEW");
+    if (!rc) rc = vfs_sync();
+    if (rc) klog_error("boot","Cannot finalize installed root (%d)",rc);
+    return rc == 0;
 }
 #endif
 

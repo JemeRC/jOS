@@ -2,6 +2,7 @@
 // Only the three reserved physical pages are ever shared with the device.
 #include <drivers/virtio/blk.h>
 #include <lib/string.h>
+#include <lib/klog.h>
 #include <arch/time.h>
 
 enum { ACK = 1, DRIVER = 2, DRIVER_OK = 4, FEATURES_OK = 8, FAILED = 128, NEED_RESET = 64 };
@@ -75,21 +76,41 @@ static int submit(VirtioDisk* d, UINT32 type, UINT64 sector, void* dst, const vo
     avail->index = ++d->next;
     barrier();
     put(d, VR_NOTIFY, 0);
-    // Syscalls can enter with IRQs masked. Also bound the loop independently
-    // of the clock, since the x86 PIT may not advance in that case.
-    UINT64 start = time_get_ms();
-    for (UINT32 spin = 0; used->index != d->next; spin++) {
-        if (spin == 10000000U || (!(spin & 4095) && time_get_ms() - start >= 1000))
+    // The host can deschedule its I/O thread during a flush. Use elapsed
+    // time while the guest clock advances, with a separate watchdog for
+    // an IRQ-masked PIT. Sample the device status between polling batches.
+    UINT64 start = time_get_ms(), previous = start;
+    UINT32 stagnant = 0;
+    while (used->index != d->next) {
+        for (unsigned spin = 0; spin < 4096 && used->index != d->next; ++spin) {}
+        if (used->index == d->next) break;
+        UINT64 now = time_get_ms();
+        stagnant = now == previous ? stagnant + 1 : 0;
+        previous = now;
+        state = get(d, VR_STATUS);
+        if (used->index == d->next) break;
+        if (!(state & DRIVER_OK) || (state & (FAILED | NEED_RESET)) ||
+            now-start >= 2000 || stagnant >= 65536) {
+            klog_error("virtio", "Stopped request type=%u sector=%llu status=%u elapsed=%llu ms polls=%u",
+                       type, (unsigned long long)sector, state,
+                       (unsigned long long)(now-start), stagnant);
             return offline(d);
+        }
     }
     barrier();
     UINT32 irq = get(d, VR_IRQ);
     if (irq) put(d, VR_ACK, irq);
     if (used->entries[slot].id || (get(d, VR_STATUS) & (FAILED | NEED_RESET)))
         return offline(d);
-    if (*result) return BLOCK_IO;
-    if (!d->port.legacy && used->entries[slot].length != (dst ? 513U : 1U))
+    if (*result) {
+        klog_error("virtio", "Request type=%u sector=%llu failed with status %u",
+                   type, (unsigned long long)sector, (unsigned)*result);
+        return BLOCK_IO;
+    }
+    if (!d->port.legacy && used->entries[slot].length != (dst ? 513U : 1U)) {
+        klog_error("virtio", "Invalid completion type=%u length=%u", type, used->entries[slot].length);
         return offline(d);
+    }
     if (dst) memcpy(dst, d->dma + VQ_DATA, 512);
     return BLOCK_OK;
 }

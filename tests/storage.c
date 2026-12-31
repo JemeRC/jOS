@@ -13,7 +13,18 @@ static _Alignas(4096) UINT8 pages[3*4096];
 static const char* path;
 static UINT64 now;
 
-UINT64 time_get_ms(void) { return now += 100; }
+static unsigned delayed_polls;
+UINT64 time_get_ms(void) {
+    if (delayed_polls) {
+        // Model a delayed device completion while PIT interrupts are masked.
+        if (!--delayed_polls) {
+            sim.hang = 0;
+            model_notify(&sim);
+        }
+        return now;
+    }
+    return now += 100;
+}
 
 static void prepare(int legacy) {
     load_model(&sim, path);
@@ -44,6 +55,10 @@ static void transfers(int legacy) {
     memset(buf, 0x55, sizeof(buf));
     assert(block_read(&disk.block, 1, 1, buf, sizeof(buf)) == BLOCK_IO && buf[0] == 0x55);
     sim.fail = 0;
+    sim.hang = 1;
+    delayed_polls = 3000;
+    assert(!block_read(&disk.block, 2048, 1, buf, sizeof(buf)));
+    assert(!delayed_polls && disk.online && !memcmp(buf, "jOS sector one\n", 15));
     sim.hang = 1;
     assert(block_read(&disk.block, 1, 1, buf, sizeof(buf)) == BLOCK_IO && !disk.online);
     assert(block_write(&disk.block, 1, 1, buf, sizeof(buf)) == BLOCK_IO);

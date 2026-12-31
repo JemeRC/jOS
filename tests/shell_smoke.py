@@ -29,6 +29,8 @@ def check_console(vm, arch="x86_64", verify_saved=False, scenario=None,
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
                 data.extend(chunk.replace(b"\r", b""))
+                if prompt.startswith(b"jOS:") and data.endswith(b"jShell> "):
+                    raise RuntimeError("Entered recovery instead of the user shell")
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"Timed out waiting for {prompt!r}")
             # Some serial backends forward SGR sequences, others strip them.
