@@ -774,7 +774,7 @@ static long syscall_dispatch_internal(UINT64 num,
             char device[SYS_PATH_MAX], path[SYS_PATH_MAX];
             int rc = resolve_path(a0,device,from_user);
             if (!rc) rc = resolve_path(a1,path,from_user);
-            return rc ? rc : vfs_mount_fat(device,path,(int)a2);
+            return rc ? rc : vfs_mount_disk(device,path,(int)a2);
         }
         case SYS_UMOUNT: {
             char path[SYS_PATH_MAX];

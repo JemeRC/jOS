@@ -32,17 +32,29 @@ check-hard-float:
 	$(BUILD_DIR)/tests/fp-state
 	@echo "Hard-float context test passed on $(FP_HOST_ARCH)"
 
+FS_MODEL_SOURCES = \
+	$(SOURCE_DIR)/kernel/drivers/virtio/queue.c \
+	$(SOURCE_DIR)/kernel/drivers/block/block.c \
+	$(SOURCE_DIR)/kernel/drivers/block/partition.c \
+	$(SOURCE_DIR)/kernel/fs/block_nodes.c \
+	$(SOURCE_DIR)/kernel/fs/vfs.c \
+	$(SOURCE_DIR)/kernel/fs/volume.c \
+	$(SOURCE_DIR)/kernel/fs/ext2/disk.c \
+	$(SOURCE_DIR)/kernel/fs/ext2/nodes.c \
+	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
+	$(SOURCE_DIR)/kernel/fs/fat32/nodes.c \
+	$(SOURCE_DIR)/kernel/fs/fat32/disk.c
+
+.PHONY: check-ext2
+check-ext2:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/ext2.c $(FS_MODEL_SOURCES) -o $(BUILD_DIR)/tests/ext2
+	python3 -B tests/ext2_test.py $(BUILD_DIR)/tests/ext2
+
 check-fat32:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/fat32.c \
-		$(SOURCE_DIR)/kernel/drivers/virtio/queue.c \
-		$(SOURCE_DIR)/kernel/drivers/block/block.c \
-		$(SOURCE_DIR)/kernel/drivers/block/partition.c \
-		$(SOURCE_DIR)/kernel/fs/block_nodes.c \
-		$(SOURCE_DIR)/kernel/fs/vfs.c \
-		$(SOURCE_DIR)/kernel/fs/tmpfs.c \
-		$(SOURCE_DIR)/kernel/fs/fat32/nodes.c \
-		$(SOURCE_DIR)/kernel/fs/fat32/disk.c \
+		$(FS_MODEL_SOURCES) \
 		$(SOURCE_DIR)/kernel/fs/system.c \
 		$(SOURCE_DIR)/kernel/arch/capabilities.c \
 		-o $(BUILD_DIR)/tests/fat32
@@ -94,7 +106,7 @@ check-abi:
 # Serial diagnostics need the debug binaries. System checks always use a
 # separate release build and fresh temporary disks, never the developer's root.
 check: check-architectures
-check-host: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec check-fat32
+check-host: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec check-fat32 check-ext2
 	@$(MAKE) -C jLibC test COMPILER="$(HOST_CC)"
 
 ifeq ($(DEBUG),0)

@@ -1,20 +1,7 @@
 // Exercise the production VFS, FAT driver, partition scan and VirtIO queue
 // through the same memory-backed controller as the raw storage suite.
 #define MODEL_SECTORS 75776
-#include "storage_model.h"
-#include <stdlib.h>
-#include <arch/cpu.h>
-#include <arch/time.h>
-#include <drivers/core/device.h>
-#include <drivers/block/partition.h>
-#include <fs/block_nodes.h>
-#include <fs/tmpfs.h>
-#include <fs/system.h>
-#include <fs/devfs.h>
-#include <lib/klog.h>
-#include <lib/kprintf.h>
-#include <lib/panic.h>
-#include <mm/kheap.h>
+#include "fs_model.h"
 
 // The host model exercises the real boot installer with small binary fixtures.
 const UINT8 g_user_fp_max = 0;
@@ -33,47 +20,6 @@ VfsNode* devfs_create_root(void) {
     return tmpfs_create_root();
 }
 
-static StorageModel sim;
-static VirtioDisk disk;
-static _Alignas(4096) UINT8 pages[3*4096];
-static Task current;
-static Device device;
-static unsigned allocations;
-
-UINT64 time_get_ms(void) { return 0; }
-UINT64 arch_irq_save(void) { return 0; }
-void arch_irq_restore(UINT64 flags) { (void)flags; }
-Task* task_current(void) { return &current; }
-int task_cwd_in_use(const char* path) { return !strcmp(current.cwd,path); }
-int task_cwd_under(const char* path, UINT64 fold) {
-    (void)fold;
-    size_t n = strlen(path);
-    return !strncmp(current.cwd,path,n) && (!current.cwd[n] || current.cwd[n] == '/');
-}
-void mutex_init(Mutex* m) { m->locked = 0; }
-void mutex_lock(Mutex* m) { assert(!m->locked); m->locked = 1; }
-void mutex_unlock(Mutex* m) { assert(m->locked); m->locked = 0; }
-void* kmalloc(UINT64 n) { ++allocations; return malloc(n); }
-void* kzalloc(UINT64 n) { ++allocations; return calloc(1,n); }
-void kfree(void* p) { if (p) --allocations; free(p); }
-void kpanic(const char* fmt, ...) { (void)fmt; abort(); }
-void kprintf(const char* fmt, ...) { (void)fmt; }
-void klog_write(LogLevel l, const char* t, const char* fmt, ...) {
-    (void)l; (void)t; (void)fmt;
-}
-size_t kformat(char* out, size_t size, const char* fmt, ...) {
-    va_list ap;
-    va_start(ap,fmt);
-    int n = vsnprintf(out,size,fmt,ap);
-    va_end(ap);
-    assert(n >= 0 && (size_t)n < size);
-    return (size_t)n;
-}
-static UINT32 disks = 1;
-UINT32 device_count(void) { return disks; }
-const Device* device_at(UINT32 i) { assert(i < disks); return &device; }
-
-#define VOL "/dev/vda1"
 #define DIR "/mnt/docs"
 #define FILEPATH DIR "/save.txt"
 #define CREATE (VFS_O_RDWR | VFS_O_CREAT | VFS_O_EXCL)
@@ -85,22 +31,22 @@ static void invalid_images(void) {
     UINT8* other = fat+560*512;
     UINT8* root = other+560*512;
     boot[13] = 3;
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_INVAL);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_INVAL);
     boot[13] = 1;
     fat[8] ^= 1;
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_IO);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_IO);
     fat[8] ^= 1;
     UINT32 link = 2;
     memcpy(fat+8,&link,4);
     memcpy(other+8,&link,4);
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_IO);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_IO);
     link = 0x0fffffff;
     memcpy(fat+8,&link,4);
     memcpy(other+8,&link,4);
     // A file cannot own the root cluster.
     memcpy(root,"ALIAS   TXT",11);
     root[26] = 2;
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_IO);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_IO);
     memset(root,0,32);
     // Recover from one bad GPT copy without enabling writes.
     sim.image[1024] ^= 1;
@@ -191,12 +137,23 @@ static void exercise_files(void) {
     SysFsInfo before, after;
     VfsFile *f, *other;
     assert(vfs_fsinfo(0,&before) == 1 && !before.read_only);
-    assert(!vfs_fsinfo(1,&after) && !strcmp(before.device,"vda1"));
+    assert(before.kind == SYS_FS_FAT32 && !vfs_fsinfo(1,&after) && !strcmp(before.device,"vda1"));
     assert(!vfs_mkdir(DIR));
     assert(!vfs_chdir(DIR));
     assert(vfs_umount("/mnt") == VFS_ERR_BUSY);
     assert(!vfs_chdir("/"));
-    assert(vfs_mkdir(DIR "/toolong99") == VFS_ERR_NAMETOOLONG);
+    assert(!vfs_mkdir(DIR "/My First Folder"));
+    assert(vfs_mkdir(DIR "/MYFIRS~1") == VFS_ERR_EXIST);
+    assert(vfs_chdir(DIR "/MYFIRS~1") == VFS_ERR_NOENT);
+    assert(vfs_unlink(DIR "/MYFIRS~1") == VFS_ERR_NOENT);
+    assert(!vfs_open(DIR "/my first folder/ReadMe.TxT", CREATE, &f));
+    assert(!vfs_close(f));
+    assert(!vfs_open(DIR "/My First Folder",VFS_O_RDONLY,&f));
+    VfsDirent child;
+    assert(vfs_readdir(f,&child) == 1 && !strcmp(child.name,"ReadMe.TxT"));
+    assert(!vfs_close(f));
+    assert(!vfs_unlink(DIR "/MY FIRST FOLDER/readme.txt"));
+    assert(!vfs_unlink(DIR "/My First Folder"));
     assert(vfs_open(DIR "/bad?.txt",CREATE,&f) == VFS_ERR_INVAL);
     assert(vfs_open(DIR "/trailing.",CREATE,&f) == VFS_ERR_INVAL);
     assert(vfs_open(DIR "/trailing ",CREATE,&f) == VFS_ERR_INVAL);
@@ -282,7 +239,7 @@ static void home_test(const char* path, const char* mode, int ro) {
     }
     assert(vfs_mount_home() == 1 && vfs_fsinfo(0,&info) == 1);
     assert(info.read_only == (unsigned)ro && !strcmp(info.path,"/home"));
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_BUSY);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_BUSY);
     if (!strcmp(mode,"home-corrupt")) {
         assert(vfs_stat("/home/My first note.txt",&st) == VFS_ERR_NOENT);
         assert(!vfs_stat("/home/MYFIRS~1.TXT",&st));
@@ -347,7 +304,7 @@ static void root_test(const char* path, const char* mode, int ro) {
     assert(vfs_stat("/JOS.NEW",&st) == VFS_ERR_NOENT);
     assert(!vfs_stat("/sbin/init",&st) && st.size == sizeof(program)-1);
     assert(vfs_umount("/") == VFS_ERR_ACCESS);
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_BUSY);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_BUSY);
     assert(vfs_unlink("/DeV") == VFS_ERR_BUSY);
     assert(vfs_stat("/tmp/test",&st) == VFS_ERR_NOENT);
     assert(!vfs_open("/TMP/test",CREATE,&f));
@@ -368,14 +325,7 @@ int main(int argc, char** argv) {
     assert(argc == 3);
     int ro = !strcmp(argv[2],"read") || !strcmp(argv[2],"home-read") ||
              !strcmp(argv[2],"root-read") || !strcmp(argv[2],"root-fresh-ro");
-    load_model(&sim,argv[1]);
-    sim.phys = 0x123450000ULL;
-    sim.dma = pages;
-    if (ro) sim.features |= 32;
-    VirtioPort port = {&sim,model_get,model_put,0};
-    assert(!virtio_start(&disk,port,pages,sim.phys));
-    device = (Device){.bus = BUS_PCI, .name = "virtio-blk", .virtio_type = 2, .block = &disk.block};
-    strcpy(current.cwd,"/");
+    start_disk(argv[1],ro);
     if (!strncmp(argv[2],"root-",5)) {
         root_test(argv[1],argv[2],ro);
         return 0;
@@ -396,14 +346,14 @@ int main(int argc, char** argv) {
     }
     assert(!vfs_mount_home());
     assert(vfs_umount("/") == VFS_ERR_ACCESS);
-    assert(vfs_mount_fat(VOL,"/missing",0) == VFS_ERR_NOENT);
+    assert(vfs_mount_disk(VOL,"/missing",0) == VFS_ERR_NOENT);
     assert(!vfs_mkdir("/mnt/notempty"));
-    assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_NOTEMPTY);
+    assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_NOTEMPTY);
     assert(!vfs_unlink("/mnt/notempty"));
     unsigned baseline = allocations;
     if (!ro) invalid_images();
-    assert(!vfs_mount_fat(VOL,"/mnt",0));
-    assert(vfs_mount_fat(VOL,"/other",0) == VFS_ERR_BUSY);
+    assert(!vfs_mount_disk(VOL,"/mnt",0));
+    assert(vfs_mount_disk(VOL,"/other",0) == VFS_ERR_BUSY);
     assert(vfs_unlink("/mnt") == VFS_ERR_BUSY);
     if (!ro) {
         exercise_names();
@@ -411,13 +361,13 @@ int main(int argc, char** argv) {
         exercise_files();
     } else read_only();
     assert(!vfs_umount("/mnt") && allocations == baseline);
-    assert(!vfs_mount_fat(VOL,"/mnt",1));
+    assert(!vfs_mount_disk(VOL,"/mnt",1));
     read_only();
     assert(!vfs_umount("/mnt") && allocations == baseline);
     if (ro) assert(!sim.writes);
     else {
         save_image(argv[1]);
-        assert(!vfs_mount_fat(VOL,"/mnt",0));
+        assert(!vfs_mount_disk(VOL,"/mnt",0));
         // Zero one new cluster, commit the first FAT copy, fail the mirror.
         VfsFile* f;
         assert(!vfs_open("/mnt/failure",CREATE,&f));
@@ -429,7 +379,7 @@ int main(int argc, char** argv) {
         assert(vfs_stat(DIR,&st) == VFS_ERR_IO);
         assert(vfs_sync() == VFS_ERR_IO && vfs_umount("/mnt") == VFS_ERR_IO);
         assert(allocations == baseline);
-        assert(vfs_mount_fat(VOL,"/mnt",0) == VFS_ERR_IO);
+        assert(vfs_mount_disk(VOL,"/mnt",0) == VFS_ERR_IO);
         assert(allocations == baseline);
     }
 }

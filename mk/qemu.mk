@@ -13,10 +13,16 @@ run-arm64 debug-arm64 run-efi-aa64 debug-efi-aa64 run-riscv64 debug-riscv64: ROO
 ROOT_FLAGS = $(if $(filter-out x86_64,$(ROOT_ARCH)),-global virtio-mmio.force-legacy=false)
 # Preserve the QEMU command and fall back to RAM recovery on an invalid image.
 define start_vm
-	@set --; if python3 -B tools/root_image.py "$(ROOT_IMAGE)"; then \
-		set -- $(ROOT_FLAGS) -drive "if=none,id=system,file=$(ROOT_IMAGE),format=raw" \
+	@set -- $(ROOT_FLAGS); if python3 -B tools/root_image.py "$(ROOT_IMAGE)"; then \
+		set -- "$$@" -drive "if=none,id=system,file=$(ROOT_IMAGE),format=raw" \
 			-device $(ROOT_DEVICE),drive=system; \
 	else echo "Root unavailable, starting temporary RAM system" >&2; fi; \
+	if test -n "$(DATA_IMAGE)"; then \
+		test -f "$(DATA_IMAGE)" || { echo "Missing DATA_IMAGE" >&2; exit 1; }; \
+		set -- "$$@" \
+			-drive "if=none,id=data,file=$(DATA_IMAGE),format=raw,readonly=on" \
+			-device $(ROOT_DEVICE),drive=data; \
+	fi; \
 	exec $(QEMU_CMD) "$$@"
 endef
 else

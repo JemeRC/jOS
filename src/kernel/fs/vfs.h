@@ -85,6 +85,7 @@ typedef struct VfsOps  VfsOps;
 struct VfsOps {
     // A block device has a shared open-file offset and a fixed extent.
     int positioned;
+    int read_only;  // Directory rejects all mutations with ACCESS.
     long (*read)(VfsNode* node, UINT64 offset, void* buf, UINT64 len);
     long (*append)(VfsNode* node, const void* buf, UINT64 len, UINT64* end);
     long (*write)(VfsNode* node, UINT64 offset, const void* buf, UINT64 len);
@@ -147,7 +148,7 @@ void vfs_dump_mounts(void);
 // Boot only. Return 1 if mounted, 0 if absent, negative on failure.
 int  vfs_mount_home(void);
 int  vfs_mount_root(void);
-int  vfs_mount_fat(const char* device, const char* path, int read_only);
+int  vfs_mount_disk(const char* device, const char* path, int read_only);
 int  vfs_umount(const char* path);
 int  vfs_sync(void);
 int  vfs_fsinfo(UINT64 index, SysFsInfo* out);

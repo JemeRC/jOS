@@ -5,13 +5,25 @@ import re
 import sys
 import tempfile
 
+import ext2_test
 import fat32_image
 import root_image
 import shell_smoke
 
 
 def scenario(command, saved):
-    command(b"df", b"/dev/vda1 FAT32 " + (b"ro" if saved else b"rw"), b"KiB on /\n")
+    mounts = command(b"df", b"FAT32 " + (b"ro" if saved else b"rw"), b"KiB on /\n")
+    # MMIO and PCI enumeration need not assign the root the same letter.
+    partition = b"/dev/vdb1" if b"/dev/vda1 FAT32" in mounts else b"/dev/vda1"
+    command(b"mount " + partition + b" /mnt")
+    command(b"df", partition + b" ext2 ro", b"KiB on /mnt\n")
+    command(b"cat /mnt/docs/Message.txt", b"\nhello ext2\n")
+    command(b"echo denied > /mnt/docs/Message.txt", b"access denied")
+    if not saved:
+        command(b"mkdir '/home/My Documents'")
+        command(b"cp /mnt/docs/Message.txt '/home/My Documents/ReadMe.TxT'")
+    command(b"umount /mnt")
+    command(b"cat '/home/my documents/readme.txt'", b"\nhello ext2\n")
     command(b"echo $HOME", b"\n/home\n")
     command(b"cd; pwd; cd /", b"\n/home\n")
     command(b"umount /", b"access denied")
@@ -48,14 +60,22 @@ def main(image, arch):
                 for path in fat32_image.SYSTEM_PROGRAMS}
     expected.update({"/home/My first note.txt": b"keep-me\n",
                      "/etc/config": b"config\n", "/var/log": b"log\n"})
+    expected["/home/My Documents/ReadMe.TxT"] = ext2_test.NOTE
     with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "volume"
+        raw.write_bytes(ext2_test.fixture(1024))
+        data_disk = Path(tmp) / "linux.img"
+        ext2_test.wrapper.wrap(raw, data_disk)
+        original = data_disk.read_bytes()
         disk = Path(tmp) / "system.img"
         root_image.prepare(disk)
-        shell_smoke.run_guest(image, arch, str(disk), False, console)
+        shell_smoke.run_guest(image, arch, str(disk), False, console, data_disk)
         first = disk.read_bytes()
         fat32_image.verify(first, expected, root=True)
         root_image.prepare(disk)
-        shell_smoke.run_guest(image, arch, str(disk), True, console)
+        shell_smoke.run_guest(image, arch, str(disk), True, console, data_disk)
+        if data_disk.read_bytes() != original:
+            raise RuntimeError("The secondary disk changed")
         if disk.read_bytes() != first:
             raise RuntimeError("Read-only boot modified the root disk")
 

@@ -65,12 +65,24 @@
 #define SYS_FSINFO           35U  // (index, SysFsInfo*), 1 if present, 0 at end
 #define SYS_COUNT            36U
 
+#define SYS_FS_FAT32 1U
+#define SYS_FS_EXT2  2U
+
 typedef struct SysFsInfo {
     UINT64 bytes, free_bytes;
     UINT32 read_only;
     char device[16];
     char path[SYS_PATH_MAX];
+    UINT32 kind;  // Occupies the original four bytes of tail padding.
 } SysFsInfo;
+
+static inline const char* sys_fs_name(UINT32 kind) {
+    switch (kind) {
+        case SYS_FS_FAT32: return "FAT32";
+        case SYS_FS_EXT2:  return "ext2";
+        default:           return "unknown";
+    }
+}
 
 // A private, initially empty user heap. Only committed pages consume frames.
 #define SYS_HEAP_BASE        0x02000000ULL

@@ -158,12 +158,14 @@ static int show_volumes(void) {
         long rc = sys_call6(SYS_FSINFO,i,(UINT64)&info,0,0,0,0);
         if (rc < 0) return sh_error("df",0,rc);
         if (!rc) {
-            if (!i) u_puts("No FAT32 volumes mounted\n");
+            if (!i) u_puts("No disk volumes mounted\n");
             return 0;
         }
         u_puts("/dev/");
         u_puts(info.device);
-        u_puts(info.read_only ? " FAT32 ro " : " FAT32 rw ");
+        u_puts(" ");
+        u_puts(sys_fs_name(info.kind));
+        u_puts(info.read_only ? " ro " : " rw ");
         sh_print_number((long)(info.free_bytes/1024));
         u_puts(" KiB free of ");
         sh_print_number((long)(info.bytes/1024));

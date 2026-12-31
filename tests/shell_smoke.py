@@ -202,7 +202,7 @@ def main(image, arch="x86_64"):
             storage_image.verify(disk.read(), saved=True)
 
 
-def run_guest(image, arch, disk, verify_saved, console=check_console):
+def run_guest(image, arch, disk, verify_saved, console=check_console, data_disk=None):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-no-reboot", "-net", "none",
@@ -234,6 +234,9 @@ def run_guest(image, arch, disk, verify_saved, console=check_console):
     ro = "on" if verify_saved else "off"
     args += ["-drive", f"if=none,id=probe,file={disk},format=raw,readonly={ro}",
              "-device", f"{transport},drive=probe"]
+    if data_disk:
+        args += ["-drive", f"if=none,id=data,file={data_disk},format=raw,readonly=on",
+                 "-device", f"{transport},drive=data"]
     # Some QEMU versions enable Zfa by default. It requires F. Older
     # versions lack the property entirely, so retry only that specific error.
     while True:

@@ -33,6 +33,9 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/fs/system.c \
 	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
 	$(SOURCE_DIR)/kernel/fs/vfs.c \
+	$(SOURCE_DIR)/kernel/fs/volume.c \
+	$(SOURCE_DIR)/kernel/fs/ext2/disk.c \
+	$(SOURCE_DIR)/kernel/fs/ext2/nodes.c \
 	$(SOURCE_DIR)/kernel/kernel.c \
 	$(SOURCE_DIR)/kernel/lib/console.c \
 	$(SOURCE_DIR)/kernel/lib/klog.c \

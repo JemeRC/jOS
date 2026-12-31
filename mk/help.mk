@@ -28,6 +28,7 @@ help:
 	@echo "  make check-soft-float    - Compare software arithmetic with host hardware"
 	@echo "  make check-riscv-fp      - Boot one RV64 image with D, F only and no FPU"
 	@echo "  make check-fat32         - Test FAT32 with the host VirtIO model"
+	@echo "  make check-ext2          - Test read-only ext2 on partitioned images"
 	@echo "  make check-fat32-qemu    - Test manual and /home mounts across boots on three architectures"
 	@echo "  make check-cpu           - Test CPU decoding and RISC-V ABI compatibility"
 	@echo "  make check-math          - Compare jLibC math with host libm"

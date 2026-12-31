@@ -24,7 +24,7 @@ def scenario(command, saved):
         command(b"cd /mnt/docs; umount /mnt; cd /", b"resource busy")
         command(b"rmdir /mnt/docs", b"directory not empty")
         command(b"sync; umount /mnt")
-        command(b"df", b"No FAT32 volumes mounted")
+        command(b"df", b"No disk volumes mounted")
         command(b"mount -r /dev/vda1 /mnt")
         command(b"df", b"FAT32 ro")
     command(b"cat /mnt/DOCS/test.txt", b"\npersistent\njOS\n")
@@ -36,7 +36,7 @@ def scenario(command, saved):
     command(b"df", b"FAT32 ro", prompt=prompt)
     command(b"sync", b"[OK] sync", prompt=prompt)
     command(b"umount /mnt", b"[OK] umount", prompt=prompt)
-    command(b"df", b"No FAT32 volumes mounted", prompt=prompt)
+    command(b"df", b"No disk volumes mounted", prompt=prompt)
     command(b"mount -r /dev/vda1 /mnt", b"[OK] mount", prompt=prompt)
     command(b"umount /mnt", b"[OK] umount", prompt=prompt)
 
@@ -55,7 +55,7 @@ def home_scenario(command, saved):
     if saved:
         command(b"echo denied > '/home/My first note.txt'", b"access denied")
     command(b"cd /; umount /home")
-    command(b"df", b"No FAT32 volumes mounted")
+    command(b"df", b"No disk volumes mounted")
 
 
 def main(image, arch):

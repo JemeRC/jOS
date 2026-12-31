@@ -1,5 +1,6 @@
 // FAT32 directories and file operations. All methods except
 // release of the mount root take the volume mutex. No method re-enters VFS.
+#include <fs/volume.h>
 #include <fs/fat32/internal.h>
 #include <fs/fat32/names.h>
 
@@ -61,8 +62,9 @@ static int put_entry(FatVolume* v, UINT64 slot, const UINT8* e) {
     return fat_write_sector(v,sector,page);
 }
 
-// Search both spellings of a regular file. Only expose short names for
-// directories so a live cwd always has one case-insensitive spelling.
+// Reserve both spellings for collision checks. Only the displayed name
+// of a directory may be traversed, so a short alias cannot bypass a mount
+// or a live working-directory check.
 static int find(FatNode* dir, const char* name, UINT64 index, Entry* result) {
     FatVolume* v = dir->volume;
     UINT8 page[512];
@@ -79,7 +81,7 @@ static int find(FatNode* dir, const char* name, UINT64 index, Entry* result) {
                 if (e[11] == 0x0f) { lfn_read(&lfn,e,slot); continue; }
                 if (!(e[11] & 8) && e[0] != '.') {
                     if (lfn.count > 0 && (lfn.next || lfn.checksum != lfn_checksum(e) ||
-                        (e[11] & FAT_DIR) || !valid_name(lfn.text))) lfn.count = -1;
+                        !valid_name(lfn.text))) lfn.count = -1;
                     char alias[13];
                     decode(e,alias);
                     if (name ? name_equal(name,alias) ||
@@ -150,13 +152,24 @@ static int reserve_slots(FatNode* dir, Entry* e, unsigned keep_free) {
     }
 }
 
-static int prepare_name(FatNode* dir, const char* name, int directory, Entry* e) {
+static int hidden_alias(const Entry* e, const char* name) {
+    return (e->data[11] & FAT_DIR) && e->lfn.count > 0 && !name_equal(name,e->lfn.text);
+}
+
+static int prepare_name(FatNode* dir, const char* name, Entry* e) {
     if (!valid_name(name)) return VFS_ERR_INVAL;
     int rc = encode(name,e->data);
-    if (!rc || directory) return rc;
+    // The short entry can represent all-uppercase or all-lowercase parts,
+    // but a mixed-case name also needs its own VFAT records.
+    if (!rc) {
+        char spelling[13];
+        decode(e->data,spelling);
+        if (!strcmp(spelling,name)) return 0;
+    }
     size_t n = strlen(name);
     e->lfn.count = (int)((n+12)/13);
     memcpy(e->lfn.text,name,n+1);
+    if (!rc) return 0;
     for (unsigned suffix = 1; suffix <= 999999; ++suffix) {
         char alias[13];
         Entry match;
@@ -232,6 +245,7 @@ static int lookup(VfsNode* dir, const char* name, VfsNode** out) {
     Entry entry;
     mutex_lock(&v->lock);
     int rc = find(d,name,0,&entry);
+    if (!rc && hidden_alias(&entry,name)) rc = VFS_ERR_NOENT;
     if (!rc) rc = open_entry(v,&entry,out);
     mutex_unlock(&v->lock);
     return rc;
@@ -273,7 +287,7 @@ static int create_locked(FatNode* d, const char* name, VfsNodeType type, VfsNode
     rc = find(d,name,0,&target);
     if (!rc) return VFS_ERR_EXIST;
     if (rc != VFS_ERR_NOENT) return rc;
-    rc = prepare_name(d,name,dir,&e);
+    rc = prepare_name(d,name,&e);
     if (rc) return rc;
     if (dir && !v->free_count) return VFS_ERR_NOSPC;
     rc = reserve_slots(d,&e,dir);
@@ -319,6 +333,7 @@ static int change(FatNode* d, const char* name, FatNode* to, const char* new_nam
     Entry e;
     rc = find(d,name,0,&e);
     if (rc) return rc;
+    if (hidden_alias(&e,name)) return VFS_ERR_NOENT;
     if (e.lfn.count < 0 || (e.data[11] & FAT_RO)) return VFS_ERR_ACCESS;
     for (FatNode* h = v->handles; h; h = h->next)
         if (h->slot == e.slot) return VFS_ERR_BUSY;
@@ -337,7 +352,7 @@ static int change(FatNode* d, const char* name, FatNode* to, const char* new_nam
         if (!rc && target.slot != e.slot) return VFS_ERR_EXIST;
         if (rc && rc != VFS_ERR_NOENT) return rc;
         memcpy(moved.data,e.data,32);
-        rc = prepare_name(to,new_name,0,&moved);
+        rc = prepare_name(to,new_name,&moved);
         if (rc) return rc;
         if (to->cluster == d->cluster && moved.lfn.count == e.lfn.count) {
             moved.slot = e.slot;
@@ -517,3 +532,8 @@ void fat32_info(VfsNode* root, SysFsInfo* out) {
     out->read_only = v->read_only || v->failed;
     mutex_unlock(&v->lock);
 }
+
+const VolumeDriver fat32_driver = {
+    .kind = SYS_FS_FAT32, .fold_case = 1, .mount = fat32_mount,
+    .busy = fat32_busy, .sync = fat32_sync, .info = fat32_info
+};
