@@ -93,6 +93,32 @@ static void invalid_images(void) {
     assert(!sim.writes);
 }
 
+static void exercise_runs(void) {
+    // A single write spans several 128-entry FAT sectors. Verify that
+    // publishing the chain costs a bounded number of metadata writes.
+    static UINT8 data[300*512], result[sizeof(data)];
+    for (unsigned i = 0; i < sizeof(data); ++i) data[i] = (UINT8)(i/512 + i);
+    VfsFile* f;
+    assert(!vfs_open("/mnt/runs",CREATE,&f));
+    UINT32 before = sim.writes;
+    assert(vfs_write(f,data,sizeof(data)) == sizeof(data));
+    UINT32 grow = sim.writes - before;
+    // 300 zero fills, 300 payload writes, up to 4 pairs of FAT sectors,
+    // 3 pairs of links to previous runs, and one directory sector.
+    assert(grow <= 615 && sim.writes == sim.flushes);
+    assert(!vfs_close(f) && !vfs_umount("/mnt"));
+    assert(!vfs_mount_disk(VOL,"/mnt",0));
+    assert(!vfs_open("/mnt/runs",VFS_O_RDWR,&f));
+    assert(vfs_read(f,result,sizeof(result)) == sizeof(result));
+    assert(!memcmp(data,result,sizeof(data)));
+    before = sim.writes;
+    assert(!vfs_truncate(f,0));
+    UINT32 shrink = sim.writes - before;
+    assert(shrink <= 9 && sim.writes == sim.flushes);
+    assert(!vfs_close(f) && !vfs_unlink("/mnt/runs"));
+    printf("FAT32 300-cluster write and truncate used %u + %u sector writes\n",grow,shrink);
+}
+
 static void exercise_cache(void) {
     // More sectors than cache slots. A sequential reread must fetch evicted
     // sectors while repeated accesses to the final sector stay in memory.
@@ -394,6 +420,7 @@ int main(int argc, char** argv) {
     assert(vfs_mount_disk(VOL,"/other",0) == VFS_ERR_BUSY);
     assert(vfs_unlink("/mnt") == VFS_ERR_BUSY);
     if (!ro) {
+        exercise_runs();
         exercise_names();
         exercise_cache();
         exercise_files();

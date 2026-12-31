@@ -9,7 +9,29 @@
 static int read_at(ExtVolume* v, UINT64 pos, void* buf, UINT32 n) {
     VfsNode* d = v->part;
     if (pos > d->size || n > d->size - pos) return VFS_ERR_IO;
-    return d->ops->read(d,pos,buf,n) == n ? 0 : VFS_ERR_IO;
+    UINT8* out = buf;
+    const unsigned slots = sizeof(v->cache)/sizeof(v->cache[0]);
+    while (n) {
+        UINT64 sector = pos/512;
+        UINT32 skip = pos%512, take = 512-skip;
+        if (take > n) take = n;
+        unsigned i = 0;
+        while (i < slots && v->cache[i].tag != sector+1) ++i;
+        if (i == slots) {
+            i = v->victim;
+            v->victim = (i+1)%slots;
+            v->cache[i].tag = 0;
+            if (sector >= d->size/512 ||
+                d->ops->read(d,sector*512,v->cache[i].data,512) != 512)
+                return VFS_ERR_IO;
+            v->cache[i].tag = sector+1;
+        }
+        memcpy(out,v->cache[i].data+skip,take);
+        out += take;
+        pos += take;
+        n -= take;
+    }
+    return 0;
 }
 
 static int power_of(UINT32 n, UINT32 base) {
@@ -83,12 +105,9 @@ int ext_geometry(ExtVolume* v) {
 }
 
 static int allocated(ExtVolume* v, UINT32 bitmap, UINT32 bit) {
-    if (bitmap != v->cached_map) {
-        v->cached_map = 0;
-        if (read_at(v,(UINT64)bitmap*v->block_size,v->bitmap,v->block_size)) return 0;
-        v->cached_map = bitmap;
-    }
-    return (v->bitmap[bit/8] >> (bit%8)) & 1;
+    UINT8 byte;
+    if (read_at(v,(UINT64)bitmap*v->block_size+bit/8,&byte,1)) return 0;
+    return (byte >> (bit%8)) & 1;
 }
 
 int ext_inode(ExtVolume* v, UINT32 number, ExtInode* inode) {

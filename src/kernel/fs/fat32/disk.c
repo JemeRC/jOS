@@ -163,14 +163,17 @@ int fat_load(FatVolume* v) {
     return rc;
 }
 
-static int set_link(FatVolume* v, UINT32 c, UINT32 value) {
-    UINT32 page = c/128;
-    v->fat[c] = (v->fat[c] & ~FAT_MASK) | value;
+static int flush_links(FatVolume* v, UINT32 page) {
     for (UINT32 i = 0; i < v->tables; ++i)
         if (fat_write_sector(v, v->reserved+i*v->table_size+page, v->fat+page*128))
             return VFS_ERR_IO;
     v->dirty = 1;
     return 0;
+}
+
+static int set_link(FatVolume* v, UINT32 c, UINT32 value) {
+    v->fat[c] = (v->fat[c] & ~FAT_MASK) | value;
+    return flush_links(v,c/128);
 }
 
 // Grow to at least count clusters. Check capacity before changing any link.
@@ -182,18 +185,29 @@ int fat_extend(FatVolume* v, UINT32* first, UINT32 count) {
     }
     if (count > v->free_count) return VFS_ERR_NOSPC;
     static const UINT8 zero[512];
-    while (count--) {
+    while (count) {
         while (next_cluster(v,v->hint)) {
             if (++v->hint == v->limit) v->hint = 2;
         }
-        UINT32 c = v->hint;
-        for (UINT32 s = 0; s < v->spc; ++s)
-            if (fat_write_sector(v,cluster_sector(v,c)+s,zero)) return VFS_ERR_IO;
-        if (set_link(v,c,FAT_MASK)) return VFS_ERR_IO;
-        --v->free_count;
-        if (!last) *first = c;
-        else if (set_link(v,last,c)) return VFS_ERR_IO;
-        last = c;
+        // A run never crosses a FAT sector. Zero every new data cluster,
+        // persist both copies of the detached run, then attach it to the
+        // live chain. A failed mirror write stops all further volume I/O.
+        UINT32 start = v->hint, end = start;
+        do {
+            for (UINT32 s = 0; s < v->spc; ++s)
+                if (fat_write_sector(v,cluster_sector(v,end)+s,zero)) return VFS_ERR_IO;
+            ++end;
+        } while (end-start < count && end < v->limit && end/128 == start/128 &&
+                 !next_cluster(v,end));
+        for (UINT32 c = start; c < end; ++c)
+            v->fat[c] = (v->fat[c] & ~FAT_MASK) | (c+1 < end ? c+1 : FAT_MASK);
+        if (flush_links(v,start/128)) return VFS_ERR_IO;
+        if (!last) *first = start;
+        else if (set_link(v,last,start)) return VFS_ERR_IO;
+        last = end-1;
+        v->free_count -= end-start;
+        count -= end-start;
+        v->hint = end == v->limit ? 2 : end;
     }
     return 0;
 }
@@ -209,11 +223,17 @@ int fat_shrink(FatVolume* v, UINT32 first, UINT32 count) {
     if (!c || c >= FAT_EOC) return 0;
     if (last && set_link(v,last,FAT_MASK)) return VFS_ERR_IO;
     while (c < FAT_EOC) {
-        UINT32 next = next_cluster(v,c);
-        if (set_link(v,c,0)) return VFS_ERR_IO;
-        if (c < v->hint) v->hint = c;
-        ++v->free_count;
-        c = next;
+        // The entire suffix is already unreachable. Flush each visited
+        // sector once, even if the chain is fragmented within that sector.
+        UINT32 page = c/128;
+        do {
+            UINT32 next = next_cluster(v,c);
+            v->fat[c] &= ~FAT_MASK;
+            if (c < v->hint) v->hint = c;
+            ++v->free_count;
+            c = next;
+        } while (c < FAT_EOC && c/128 == page);
+        if (flush_links(v,page)) return VFS_ERR_IO;
     }
     return 0;
 }

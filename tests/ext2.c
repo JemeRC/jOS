@@ -20,7 +20,13 @@ static void read_files(unsigned bs, int fixture) {
     char text[16];
     assert(!vfs_open("/mnt/docs/Message.txt",VFS_O_RDONLY,&f));
     assert(vfs_read(f,text,sizeof(text)) == 11 && !memcmp(text,"hello ext2\n",11));
-    assert(!vfs_read(f,text,1) && !vfs_close(f));
+    assert(!vfs_read(f,text,1));
+    UINT32 reads = sim.reads;
+    for (unsigned i = 0; i < 100; ++i) {
+        assert(!vfs_seek(f,0,VFS_SEEK_SET,0));
+        assert(vfs_read(f,text,11) == 11 && !memcmp(text,"hello ext2\n",11));
+    }
+    assert(sim.reads == reads && !vfs_close(f));
 
     assert(!vfs_open("/mnt/large.bin",VFS_O_RDONLY,&f));
     unsigned char buf[761];
@@ -90,7 +96,10 @@ int main(int argc, char** argv) {
     dir[4] = 0;
     VfsStat st;
     assert(vfs_stat("/mnt/large.bin",&st) == VFS_ERR_IO);
+    // A remount must discard the previous directory and bitmap cache.
+    assert(!vfs_umount("/mnt") && allocations == base);
     dir[4] = saved;
+    assert(!vfs_mount_disk(VOL,"/mnt",1));
     VfsFile* f;
     assert(!vfs_open("/mnt/large.bin",VFS_O_RDONLY,&f));
     assert(!vfs_seek(f,12*bs,VFS_SEEK_SET,0));

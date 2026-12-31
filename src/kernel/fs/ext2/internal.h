@@ -35,8 +35,13 @@ typedef struct {
     ExtGroup* group;
     // One workspace per mount, independent of kernel stack size.
     UINT8 directory[4096];
-    UINT8 bitmap[4096];
-    UINT32 cached_map;
+    // A read-only partition is immutable for the lifetime of a mount.
+    // The volume lock serializes lookup, refill and replacement.
+    struct {
+        UINT64 tag;  // Sector number + 1, zero for an empty slot
+        UINT8 data[512];
+    } cache[16];
+    unsigned victim;
 } ExtVolume;
 
 int ext_geometry(ExtVolume* v);
