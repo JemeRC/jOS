@@ -12,10 +12,18 @@ import shell_smoke
 
 
 def scenario(command, saved):
+    command(b"ls /proc", b"cpuinfo", b"meminfo", b"tasks", b"uptime", b"compat", b"mounts")
+    command(b"cat /proc/cpuinfo", b"Architecture", b"User FP")
+    command(b"cat /proc/meminfo", b"MemTotal", b"MemFree")
+    command(b"cat /proc/uptime", b" ms")
+    command(b"cat /proc/tasks", b"PID PPID STATE", b"init")
+    command(b"cat /proc/compat", b"Linux ELF64 static subset", b"Android DEX/APK detect only")
+    command(b"echo denied > /proc/compat", b"access denied")
     mounts = command(b"df", b"FAT32 " + (b"ro" if saved else b"rw"), b"KiB on /\n")
     # MMIO and PCI enumeration need not assign the root the same letter.
     partition = b"/dev/vdb1" if b"/dev/vda1 FAT32" in mounts else b"/dev/vda1"
     command(b"mount " + partition + b" /mnt")
+    command(b"cat /proc/mounts", partition + b" /mnt")
     command(b"df", partition + b" ext2 ro", b"KiB on /mnt\n")
     command(b"cat /mnt/docs/Message.txt", b"\nhello ext2\n")
     command(b"echo denied > /mnt/docs/Message.txt", b"access denied")

@@ -31,6 +31,8 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/fs/fat32/disk.c \
 	$(SOURCE_DIR)/kernel/fs/fat32/nodes.c \
 	$(SOURCE_DIR)/kernel/fs/pipe.c \
+	$(SOURCE_DIR)/kernel/fs/snapshot.c \
+	$(SOURCE_DIR)/kernel/fs/procfs.c \
 	$(SOURCE_DIR)/kernel/fs/system.c \
 	$(SOURCE_DIR)/kernel/fs/tmpfs.c \
 	$(SOURCE_DIR)/kernel/fs/vfs.c \

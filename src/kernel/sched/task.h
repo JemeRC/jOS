@@ -13,6 +13,7 @@
 
 #include <syscall_abi.h>
 #include <image.h>
+#include <stddef.h>
 
 // Only the boot task can create PID 1. This bit is rejected by SYS_SPAWN.
 #define TASK_SPAWN_INIT (1U << 31)
@@ -144,6 +145,7 @@ Task*  task_current(void);
 UINT64 task_get_kstack_top(const Task* t);
 UINT64 sched_get_total_switches(void);
 void   sched_dump_tasks(void);
+size_t sched_snapshot(char* buf, size_t capacity);
 
 // ---- Per-task VFS file descriptor helpers ----
 int             task_fd_init_stdio(Task* t);

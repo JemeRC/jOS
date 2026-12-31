@@ -2,6 +2,42 @@
 // through the same memory-backed controller as the raw storage suite.
 #define MODEL_SECTORS 75776
 #include "fs_model.h"
+#include <arch/capabilities.h>
+#include <mm/pmm.h>
+
+static UINT64 free_pages = 100;
+UINT64 pmm_get_total_pages(void) { return 1024; }
+UINT64 pmm_get_free_pages(void) { return free_pages; }
+size_t sched_snapshot(char* buf, size_t capacity) {
+    return kformat(buf, capacity, "tasks\n");
+}
+
+static void test_proc(void) {
+    unsigned before = allocations;
+    char data[512] = {0};
+    VfsFile *f, *g;
+    assert(!vfs_open("/proc/meminfo", VFS_O_RDONLY, &f));
+    ++free_pages;
+    assert(!vfs_open("/proc/meminfo", VFS_O_RDONLY, &g));
+    assert(vfs_read(f, data, 8) == 8);
+    assert(vfs_read(f, data+8, sizeof(data)-8) > 0);
+    assert(strstr(data, "MemFree: 400 KiB"));
+    assert(vfs_read(f, data, 1) == 0);
+    assert(vfs_read(g, data, sizeof(data)) > 0 && strstr(data, "MemFree: 404 KiB"));
+    vfs_close(f);
+    vfs_close(g);
+    assert(vfs_open("/proc/meminfo", VFS_O_WRONLY, &f) == VFS_ERR_ACCESS);
+    assert(vfs_open("/proc/new", VFS_O_CREAT | VFS_O_RDWR, &f) == VFS_ERR_ACCESS);
+    assert(vfs_mkdir("/proc/new") == VFS_ERR_ACCESS);
+    assert(vfs_umount("/proc") == VFS_ERR_ACCESS);
+    assert(!vfs_open("/proc/compat", VFS_O_RDONLY, &f));
+    assert(vfs_read(f, data, sizeof(data)) > 0 && strstr(data, "Linux ELF64 static subset"));
+    vfs_close(f);
+    assert(!vfs_open("/proc/mounts", VFS_O_RDONLY, &f));
+    assert(vfs_read(f, data, sizeof(data)) > 0 && strstr(data, "virtual /proc"));
+    vfs_close(f);
+    assert(allocations == before);
+}
 
 // The host model exercises the real boot installer with small binary fixtures.
 const UINT8 g_user_fp_max = 0;
@@ -286,7 +322,9 @@ static void root_test(const char* path, const char* mode, int ro) {
         memcpy(entry,"KEEP    TXT",11);
         entry[11] = 32;
     }
+    cpu_caps.arch = "test";
     int ready = system_mount();
+    if (ready) test_proc();
     if (strcmp(mode,"root-write") && strcmp(mode,"root-read") && strcmp(mode,"root-reuse")) {
         assert(!sim.writes);
         int partial = !strcmp(mode,"root-partial") || !strcmp(mode,"root-fresh-ro");

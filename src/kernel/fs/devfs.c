@@ -16,7 +16,7 @@
 #include <lib/string.h>
 #include <lib/klog.h>
 #include <drivers/core/device.h>
-#include <mm/kheap.h>
+#include <fs/snapshot.h>
 
 #define DEVFS_INO_ROOT    100000ULL
 #define DEVFS_INO_NULL    100001ULL
@@ -100,34 +100,16 @@ static long dev_console_write(VfsNode* node, UINT64 offset, const void* buf, UIN
     return (long)len;
 }
 
-// Regular file semantics give each open an independent, finite view. A dup
-// shares that view and its offset, even if the kernel log wraps mid-read.
-static long snapshot_read(VfsNode* node, UINT64 offset, void* buf, UINT64 len) {
-    if (offset >= node->size) return 0;
-    if (len > node->size - offset) len = node->size - offset;
-    memcpy(buf, (const char*)node->fs_data + offset, len);
-    return (long)len;
+static size_t log_snapshot(char* data, size_t capacity) {
+    return klog_snapshot(data, capacity, LOG_DEBUG);
 }
-
-static void snapshot_release(VfsNode* node) {
-    kfree(node);
-}
-
-static const VfsOps snapshot_ops = {
-    .read = snapshot_read, .release = snapshot_release
-};
 
 static int snapshot_open(UINT64 ino, VfsNode** out) {
-    size_t capacity = ino == DEVFS_INO_KMSG ? KLOG_CAPACITY : DEVICE_CAPACITY;
-    VfsNode* node = kmalloc(sizeof(*node) + capacity);
-    if (!node) return VFS_ERR_NOMEM;
-    char* data = (char*)(node + 1);
-    vfs_node_init(node, ino, VFS_NODE_FILE, 0444U, &snapshot_ops, data);
-    node->size = ino == DEVFS_INO_KMSG ? klog_snapshot(data, capacity, LOG_DEBUG)
-               : ino == DEVFS_INO_CPUINFO ? cpu_snapshot(data, capacity)
-               : devices_snapshot(data, capacity);
-    *out = node;
-    return VFS_OK;
+    if (ino == DEVFS_INO_KMSG)
+        return snapshot_create(ino, KLOG_CAPACITY, log_snapshot, out);
+    if (ino == DEVFS_INO_CPUINFO)
+        return snapshot_create(ino, 512, cpu_snapshot, out);
+    return snapshot_create(ino, DEVICE_CAPACITY, devices_snapshot, out);
 }
 
 static int devfs_lookup(VfsNode* dir, const char* name, VfsNode** out) {

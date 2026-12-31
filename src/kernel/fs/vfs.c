@@ -28,7 +28,7 @@ typedef struct {
     UINT64   path_len;
     VfsNode* root;
     const VolumeDriver* driver;
-    char device[16];          // Empty for the built-in tmpfs and devfs mounts
+    char device[16];          // Empty for virtual mounts
 } VfsMount;
 
 static Mutex    g_vfs_lock;
@@ -349,6 +349,17 @@ static int node_fill_stat(VfsNode* node, VfsStat* out) {
 // ==============================================================================
 // 3. MOUNT MANAGEMENT
 // ==============================================================================
+
+size_t vfs_mount_snapshot_locked(char* buf, size_t capacity) {
+    size_t used = kformat(buf, capacity, "SOURCE PATH\n");
+    for (UINT32 i = 0; i < VFS_MAX_MOUNTS; ++i) {
+        const VfsMount* m = &g_mounts[i];
+        if (!m->used) continue;
+        used += kformat(buf + used, capacity - used, "%s%s %s\n",
+                        m->driver ? "/dev/" : "virtual", m->device, m->path);
+    }
+    return used;
+}
 
 int vfs_mount(const char* path, VfsNode* root) {
     if (!g_vfs_ready || !root) return VFS_ERR_INVAL;

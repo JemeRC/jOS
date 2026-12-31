@@ -55,6 +55,9 @@ check-fat32:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/fat32.c \
 		$(FS_MODEL_SOURCES) \
+		$(SOURCE_DIR)/kernel/compat/registry.c \
+		$(SOURCE_DIR)/kernel/fs/snapshot.c \
+		$(SOURCE_DIR)/kernel/fs/procfs.c \
 		$(SOURCE_DIR)/kernel/fs/system.c \
 		$(SOURCE_DIR)/kernel/arch/capabilities.c \
 		-o $(BUILD_DIR)/tests/fat32

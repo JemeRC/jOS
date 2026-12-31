@@ -2,6 +2,7 @@
 #include <arch/capabilities.h>
 #include <fs/system.h>
 #include <fs/devfs.h>
+#include <fs/procfs.h>
 #include <fs/tmpfs.h>
 #include <lib/klog.h>
 #include <lib/panic.h>
@@ -70,7 +71,7 @@ static int ram_root(VfsNode* dev) {
 #if !JOS_DEBUG
     if (vfs_mkdir("/mnt") || vfs_mkdir("/tmp") || vfs_mkdir("/home")) return 0;
 #endif
-    if (vfs_mkdir("/bin") || vfs_mkdir("/sbin")) return 0;
+    if (vfs_mkdir("/bin") || vfs_mkdir("/sbin") || vfs_mkdir("/proc")) return 0;
     return install_user_bins();
 }
 
@@ -91,7 +92,7 @@ static int prepare_system(void) {
     if (!fresh) return 0;
 
     static const char* const dirs[] = {
-        "/bin", "/sbin", "/etc", "/home", "/var", "/dev", "/tmp", "/mnt"
+        "/bin", "/sbin", "/etc", "/home", "/var", "/dev", "/tmp", "/mnt", "/proc"
     };
     klog_info("boot","Installing jOS on a new root volume");
     for (unsigned i = 0; i < sizeof(dirs)/sizeof(dirs[0]); ++i)
@@ -100,7 +101,7 @@ static int prepare_system(void) {
 }
 #endif
 
-int system_mount(void) {
+static int mount_system_root(void) {
     cpu_caps.user_fp = cpu_select_fp(cpu_caps.fp,(CpuFp)g_user_fp_max);
     klog_info("cpu","%s, fp32=%u fp64=%u, user FP=%s", cpu_caps.arch,
               (unsigned)cpu_caps.fp32, (unsigned)cpu_caps.fp64, cpu_profile(cpu_caps.user_fp));
@@ -125,4 +126,11 @@ int system_mount(void) {
     klog_info("boot","Mounted FAT32 root");
     return ready;
 #endif
+}
+
+int system_mount(void) {
+    int ready = mount_system_root();
+    if (ready && procfs_mount())
+        klog_warn("boot", "Cannot mount /proc, continuing without process diagnostics");
+    return ready;
 }

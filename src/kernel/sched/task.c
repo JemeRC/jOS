@@ -935,35 +935,59 @@ static const char* task_state_str(TaskState state) {
 
 typedef struct {
     UINT32      id;
+    UINT32      parent;
     TaskState   state;
     UINT64      switches;
-    UINT64      wake_ms;
     char        name[TASK_NAME_MAX];
 } TaskSnap;
 
-void sched_dump_tasks(void) {
-    TaskSnap snaps[SCHED_MAX_TASKS];
-    UINT32   count = 0U;
+typedef struct {
+    TaskSnap tasks[SCHED_MAX_TASKS];
+    UINT32 count, quantum;
+    UINT64 total_sw;
+    int preempt;
+} SchedSnapshot;
 
-    UINT64 flags    = arch_irq_save();
-    UINT64 total_sw = g_total_switches;
-    UINT32 quantum  = g_quantum_ticks;
-    int    preempt  = g_preempt_enabled;
-
-    for (UINT32 i = 0U; i < SCHED_MAX_TASKS; i++) {
+static void collect_tasks(SchedSnapshot* view) {
+    UINT64 flags = arch_irq_save();
+    view->total_sw = g_total_switches;
+    view->quantum = g_quantum_ticks;
+    view->preempt = g_preempt_enabled;
+    view->count = 0;
+    for (UINT32 i = 0; i < SCHED_MAX_TASKS; ++i) {
         Task* t = &g_tasks[i];
         if (!t->used) continue;
-        snaps[count].id       = t->id;
-        snaps[count].state    = t->state;
-        snaps[count].switches = t->switches;
-        snaps[count].wake_ms  = t->wake_ms;
-        memcpy(snaps[count].name, t->name, sizeof(t->name));
-        count++;
+        TaskSnap* snap = &view->tasks[view->count++];
+        snap->id = t->id;
+        snap->parent = t->parent_id;
+        snap->state = t->state;
+        snap->switches = t->switches;
+        memcpy(snap->name, t->name, sizeof(t->name));
+        snap->name[TASK_NAME_MAX - 1] = 0;
     }
     arch_irq_restore(flags);
+}
 
+size_t sched_snapshot(char* buf, size_t capacity) {
+    SchedSnapshot view;
+    collect_tasks(&view);
+    size_t used = kformat(buf, capacity, "PID PPID STATE SWITCHES NAME\n");
+    for (UINT32 i = 0; i < view.count; ++i) {
+        const TaskSnap* t = &view.tasks[i];
+        used += kformat(buf + used, capacity - used, "%u %u %s %llu %s\n",
+                        t->id, t->parent, task_state_str(t->state),
+                        (unsigned long long)t->switches, t->name);
+    }
+    return used;
+}
+
+void sched_dump_tasks(void) {
+    SchedSnapshot view;
+    collect_tasks(&view);
+    const TaskSnap* snaps = view.tasks;
+    UINT32 count = view.count;
     kprintf("Tasks (%u active | preempt=%d | quantum=%u ticks | switches=%llu):\n",
-            count, preempt, quantum, (unsigned long long)total_sw);
+            count, view.preempt, view.quantum, (unsigned long long)view.total_sw);
     kprintf("  ID  STATE    SWITCHES  NAME\n");
     for (UINT32 i = 0U; i < count; i++) {
         kprintf("  %2u  %s  %llu  %s\n",

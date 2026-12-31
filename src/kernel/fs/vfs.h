@@ -11,6 +11,7 @@
 #define FS_VFS_H
 
 #include <bootinfo.h>
+#include <stddef.h>
 #include <syscall_abi.h>
 #include <sync/sync.h>
 
@@ -144,6 +145,8 @@ int  vfs_normalize_path_from(const char* cwd, const char* path,
 // Mounts filesystem root node at 'path'. On success, the mount table assumes
 // ownership of one reference to 'root' (caller must NOT unref it).
 int  vfs_mount(const char* path, VfsNode* root);
+// For diagnostic file lookup only. Caller already holds the VFS lock.
+size_t vfs_mount_snapshot_locked(char* buf, size_t capacity);
 void vfs_dump_mounts(void);
 // Boot only. Return 1 if mounted, 0 if absent, negative on failure.
 int  vfs_mount_home(void);
