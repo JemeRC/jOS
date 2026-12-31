@@ -1,8 +1,10 @@
 // Linux asm-generic/unistd.h, shared by AArch64 and RV64
 [17] = SYS_GETCWD + 1,
-[23] = SYS_FCNTL + 1, // dup
+[23] = LINUX_DUP + 1,
+[24] = LINUX_DUP3 + 1,
+[25] = SYS_FCNTL + 1,
 [49] = SYS_CHDIR + 1,
-[56] = SYS_OPEN + 1, // openat
+[56] = LINUX_OPENAT + 1,
 [57] = SYS_CLOSE + 1,
 [59] = SYS_PIPE + 1, // pipe2
 [62] = SYS_SEEK + 1,

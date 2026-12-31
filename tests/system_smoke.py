@@ -35,6 +35,10 @@ def scenario(command, saved):
     command(b"echo denied > /mnt/docs/Message.txt", b"access denied")
     if not saved:
         command(b"mkdir '/home/My Documents'")
+        command(b"cp /mnt/docs/Message.txt /mnt/large.bin '/home/My Documents'")
+        command(b"cp /mnt/docs/Message.txt '/home/My Documents'", b"already exists")
+        command(b"cat '/home/My Documents/Message.txt'", b"\nhello ext2\n")
+        command(b"rm '/home/My Documents/Message.txt'")
         command(b"cp /mnt/docs/Message.txt '/home/My Documents/ReadMe.TxT'")
     command(b"umount /mnt")
     command(b"cat '/home/my documents/readme.txt'", b"\nhello ext2\n")
@@ -75,6 +79,7 @@ def main(image, arch):
     expected.update({"/home/My first note.txt": b"keep-me\n",
                      "/etc/config": b"config\n", "/var/log": b"log\n"})
     expected["/home/My Documents/ReadMe.TxT"] = ext2_test.NOTE
+    expected["/home/My Documents/large.bin"] = ext2_test.contents(1024)
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / "volume"
         # Exercise seek-based file identification beyond the first 4096 bytes.

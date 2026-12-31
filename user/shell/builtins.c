@@ -51,29 +51,86 @@ static long edit_file(const char* op, const char* path) {
 // Create an independent copy. Never truncate an existing destination, even
 // when different spellings of the same path are supplied.
 static int copy_file(const char* src, const char* dst) {
-    SysStat st;
-    long rc = sys_stat(src, &st);
-    if (rc < 0) return sh_error("cp", src, rc);
-    if (st.type != SYS_NODE_FILE) return sh_error("cp", src, SYS_ERR_INVAL);
     long in = sys_open(src, SYS_O_RDONLY);
     if (in < 0) return sh_error("cp", src, in);
+    SysStat st;
+    long rc = sys_fstat((int)in, &st);
+    if (rc < 0 || st.type != SYS_NODE_FILE) {
+        sys_close((int)in);
+        return sh_error("cp", src, rc < 0 ? rc : SYS_ERR_INVAL);
+    }
     long out = sys_open(dst, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_EXCL);
     if (out < 0) {
         sys_close((int)in);
         return sh_error("cp", dst, out);
     }
-    char data[512];
-    while ((rc = sys_read((int)in, data, sizeof(data))) > 0) {
-        rc = u_write_all((int)out, data, (UINT64)rc);
+    // Bound a copy to the size seen on the open handle. A concurrent
+    // truncation must not silently produce a successful partial copy.
+    char data[4096];
+    UINT64 remaining = st.size;
+    const char* failed = dst;
+    while (remaining) {
+        long n = sys_read((int)in, data, remaining < sizeof(data) ? remaining : sizeof(data));
+        if (n <= 0) {
+            rc = n < 0 ? n : SYS_ERR_IO;
+            failed = src;
+            break;
+        }
+        rc = u_write_all((int)out, data, (UINT64)n);
         if (rc < 0) break;
+        remaining -= (UINT64)n;
     }
     sys_close((int)in);
-    sys_close((int)out);
+    long closed = sys_close((int)out);
+    if (rc >= 0) rc = closed;
     if (rc < 0) {
         sys_unlink(dst);
-        return sh_error("cp", dst, rc);
+        return sh_error("cp", failed, rc);
     }
     return 0;
+}
+
+// A directory target preserves each source basename. Only the VFS decides
+// whether a name is available, including case-folded FAT32 aliases.
+static int transfer_files(int argc, char** argv) {
+    if (argc < 3) return usage("cp | mv <file> ... <destination>");
+    const char* op = argv[0];
+    const char* dest = argv[argc-1];
+    UINT64 length = u_strlen(dest);
+    if (!length) return sh_error(op, dest, SYS_ERR_INVAL);
+    SysStat st;
+    long rc = sys_stat(dest, &st);
+    if (rc < 0 && rc != SYS_ERR_NOENT) return sh_error(op, dest, rc);
+    int directory = !rc && st.type == SYS_NODE_DIR;
+    if (!directory && (argc > 3 || dest[length-1] == '/'))
+        return sh_error(op, dest, rc < 0 ? rc : SYS_ERR_NOTDIR);
+    int status = 0;
+    for (int i = 1; i < argc-1; ++i) {
+        char path[SYS_PATH_MAX];
+        const char* src = argv[i];
+        const char* target = dest;
+        if (directory) {
+            const char* base = src;
+            for (const char* p = src; *p; ++p)
+                if (*p == '/') base = p+1;
+            UINT64 sep = dest[length-1] != '/';
+            if (!*base || length + sep + u_strlen(base) >= sizeof(path)) {
+                status = sh_error(op, src, *base ? SYS_ERR_NAMETOOLONG : SYS_ERR_INVAL);
+                continue;
+            }
+            sh_copy(path, sizeof(path), dest);
+            if (sep) path[length] = '/';
+            sh_copy(path+length+sep, sizeof(path)-length-sep, base);
+            target = path;
+        }
+        if (!u_strcmp(op, "cp")) {
+            if (copy_file(src, target)) status = 1;
+        } else {
+            rc = sys_rename(src, target);
+            if (rc < 0) status = sh_error(op, rc == SYS_ERR_EXIST ? target : src, rc);
+        }
+    }
+    return status;
 }
 
 static int environment(int argc, char** argv) {
@@ -228,12 +285,7 @@ int sh_builtin(int argc, char** argv) {
         }
         return status;
     }
-    if (!u_strcmp(op, "cp") || !u_strcmp(op, "mv")) {
-        if (argc != 3) return usage("cp | mv <file> <new-file>");
-        if (!u_strcmp(op, "cp")) return copy_file(argv[1], argv[2]);
-        long rc = sys_rename(argv[1], argv[2]);
-        return rc < 0 ? sh_error(op, rc == SYS_ERR_EXIST ? argv[2] : argv[1], rc) : 0;
-    }
+    if (!u_strcmp(op, "cp") || !u_strcmp(op, "mv")) return transfer_files(argc, argv);
     if (argc != 1) return usage(op);
 
     if (!u_strcmp(op, "help")) {
@@ -242,11 +294,12 @@ int sh_builtin(int argc, char** argv) {
             u_puts(" ");
             u_puts(sh_builtins[i]);
         }
-        u_puts("\nprograms: hello echo ls cat sleep sh\n"
+        u_puts("\nprograms: echo ls cat sleep sh (ls /bin for installed programs)\n"
+               "Files: cp FILE... DIR or mv FILE... DIR. Existing files are kept.\n"
                "Use quotes, $NAME, ;, &, |, <, > and >>. Tab completes, arrows edit, Ctrl+C interrupts.\n"
                "Storage: mount [-r] /dev/vda1 /mnt, df, sync, umount /mnt\n"
-               "Inspect: file /bin/probe.exe (Windows preview on x86_64 and aarch64)\n"
-               "Linux ABI preview: linux /bin/abi-probe\n"
+               "Inspect: file /bin/sh, cat /proc/compat, cat /proc/mounts\n"
+               "Debug boot only: file /bin/probe.exe, linux /bin/abi-probe\n"
                "Try: echo hello | cat > message; cat < message\n");
     } else if (!u_strcmp(op, "pwd")) {
         u_puts(sh_cwd);

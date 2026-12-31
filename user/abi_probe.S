@@ -7,7 +7,8 @@ message: .ascii "Linux ABI probe passed\n"
 path: .asciz "/bin/sh"
 .section .note.GNU-stack,"",%progbits
 // Freestanding Linux LP64 executable. No jOS headers, crt0 or libc.
-// Check an unsupported syscall and EBADF before printing a success marker.
+// Check ENOSYS, EBADF and O_CLOEXEC via openat and fcntl(F_GETFD).
+#define LINUX_CLOEXEC 0x80000
 .text
 .global _start
 _start:
@@ -24,11 +25,16 @@ _start:
     mov $257, %eax
     mov $-100, %edi
     lea path(%rip), %rsi
-    xor %edx, %edx
+    mov $LINUX_CLOEXEC, %edx
     syscall
     test %rax, %rax
     js 1f
     mov %eax, %edi
+    mov $72, %eax
+    mov $1, %esi
+    syscall
+    cmp $1, %rax
+    jne 1f
     mov $3, %eax
     syscall
     test %rax, %rax
@@ -59,10 +65,17 @@ _start:
     mov x8, #56
     mov x0, #-100
     adr x1, path
-    mov x2, #0
+    mov x2, #LINUX_CLOEXEC
     svc #0
     cmp x0, #0
     b.lt 1f
+    mov x19, x0
+    mov x8, #25
+    mov x1, #1
+    svc #0
+    cmp x0, #1
+    b.ne 1f
+    mov x0, x19
     mov x8, #57
     svc #0
     cbnz x0, 1f
@@ -93,9 +106,16 @@ _start:
     li a7, 56
     li a0, -100
     lla a1, path
-    li a2, 0
+    li a2, LINUX_CLOEXEC
     ecall
     bltz a0, 1f
+    mv s0, a0
+    li a7, 25
+    li a1, 1
+    ecall
+    li t0, 1
+    bne a0, t0, 1f
+    mv a0, s0
     li a7, 57
     ecall
     bnez a0, 1f

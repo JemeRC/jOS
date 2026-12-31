@@ -4,13 +4,17 @@
 #include <compat/linux/syscalls.h>
 
 static UINT64 op, arg[3];
-static long reply;
+static long reply, setfd_reply;
+static UINT64 previous, old_arg[3];
 
 long syscall_user_operation(UINT64 operation, UINT64 a, UINT64 b, UINT64 c) {
+    previous = op;
+    for (unsigned i = 0; i < 3; ++i) old_arg[i] = arg[i];
     op = operation;
     arg[0] = a;
     arg[1] = b;
     arg[2] = c;
+    if (op == SYS_FCNTL && b == SYS_F_SETFD) return setfd_reply;
     if (op == SYS_BRK && !a) return SYS_HEAP_BASE;
     return reply;
 }
@@ -24,11 +28,14 @@ int main(void) {
            WRITE=64, EXIT=93, GROUP=94, YIELD=124, PID=172, PPID=173, BRK=214 };
 #endif
 #if JOS_TEST_LINUX_X64
-    const UINT64 openat_nr = 257;
+    const UINT64 openat_nr = 257, dup3_nr = 292, fcntl_nr = 72;
+    reply = 7;
+    assert(linux_dispatch(33, 7, 7, 0) == 7 && op == SYS_DUP2);
+    reply = 0;
     assert(!linux_dispatch(2, 128, 01001, 42));
     assert(op == SYS_OPEN && arg[0] == 128 && arg[1] == (SYS_O_WRONLY | SYS_O_TRUNC) && !arg[2]);
 #else
-    const UINT64 openat_nr = 56;
+    const UINT64 openat_nr = 56, dup3_nr = 24, fcntl_nr = 25;
 #endif
     assert(!linux_dispatch(openat_nr, (UINT32)-100, 128, 0));
     assert(op == SYS_OPEN && arg[0] == 128 && arg[1] == SYS_O_RDONLY && !arg[2]);
@@ -59,6 +66,29 @@ int main(void) {
 #if !JOS_TEST_LINUX_X64
     assert(linux_dispatch(PIPE, 1, 1, 0) == -22);
 #endif
+    reply = 8;
+    assert(linux_dispatch(openat_nr, -100, 100, 02000000) == 8);
+    assert(previous == SYS_OPEN && old_arg[1] == SYS_O_RDONLY);
+    assert(op == SYS_FCNTL && arg[0] == 8 && arg[1] == SYS_F_SETFD && arg[2] == SYS_FD_CLOEXEC);
+    assert(linux_dispatch(dup3_nr, 2, 8, 02000000) == 8);
+    assert(previous == SYS_DUP2 && old_arg[0] == 2 && old_arg[1] == 8 && op == SYS_FCNTL);
+    assert(linux_dispatch(fcntl_nr, 3, 1030, 6) == 8);
+    assert(previous == SYS_FCNTL && old_arg[1] == SYS_F_DUPFD && old_arg[2] == 6);
+    setfd_reply = SYS_ERR_BADF;
+    assert(linux_dispatch(dup3_nr, 3, 8, 02000000) == -9 && op == SYS_CLOSE && arg[0] == 8);
+    setfd_reply = 0;
+    op = SYS_COUNT;
+    assert(linux_dispatch(dup3_nr, 2, 2, 0) == -22);
+    assert(linux_dispatch(dup3_nr, 2, 8, 1) == -22);
+    assert(linux_dispatch(fcntl_nr, 8, 999, 0) == -22);
+    assert(linux_dispatch(fcntl_nr, 8, 4, 04000) == -22 && op == SYS_COUNT);
+    reply = SYS_O_RDWR | SYS_O_APPEND;
+    assert(linux_dispatch(fcntl_nr, 8, 3, 0) == 02002 && arg[1] == SYS_F_GETFL);
+    reply = 0;
+    assert(!linux_dispatch(fcntl_nr, 8, 4, 02001) && arg[1] == SYS_F_SETFL && arg[2] == SYS_O_APPEND);
+    reply = SYS_FD_CLOEXEC;
+    assert(linux_dispatch(fcntl_nr, 8, 1, 0) == 1 && arg[1] == SYS_F_GETFD);
+    assert(!linux_dispatch(fcntl_nr, 8, 2, 0) && arg[1] == SYS_F_SETFD && !arg[2]);
     reply = SYS_ERR_NOSPC;
     assert(linux_dispatch(WRITE, 1, 0, 1) == -28);
     reply = SYS_ERR_NOMEM;
