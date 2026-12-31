@@ -19,6 +19,8 @@
 #define EXEC_ERR_MACH      -12
 #define EXEC_ERR_INSTALLER -13
 #define EXEC_ERR_ABI       -14
+#define EXEC_ERR_ANDROID   -15
+#define EXEC_ERR_IOS       -16
 
 // Default user-space virtual memory bounds and stack geometry.
 #define EXEC_USER_VA_MIN       0x0000000000001000ULL // Never map NULL page (0x0)

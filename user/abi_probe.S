@@ -4,6 +4,7 @@ message: .ascii "Linux ABI probe passed\n"
 .if (. - message) != length
 .error "update probe length"
 .endif
+path: .asciz "/bin/sh"
 .section .note.GNU-stack,"",%progbits
 // Freestanding Linux LP64 executable. No jOS headers, crt0 or libc.
 // Check an unsupported syscall and EBADF before printing a success marker.
@@ -19,6 +20,18 @@ _start:
     mov $-1, %edi
     syscall
     cmp $-9, %rax
+    jne 1f
+    mov $257, %eax
+    mov $-100, %edi
+    lea path(%rip), %rsi
+    xor %edx, %edx
+    syscall
+    test %rax, %rax
+    js 1f
+    mov %eax, %edi
+    mov $3, %eax
+    syscall
+    test %rax, %rax
     jne 1f
     mov $1, %eax
     mov $1, %edi
@@ -43,6 +56,16 @@ _start:
     svc #0
     cmn x0, #9
     b.ne 1f
+    mov x8, #56
+    mov x0, #-100
+    adr x1, path
+    mov x2, #0
+    svc #0
+    cmp x0, #0
+    b.lt 1f
+    mov x8, #57
+    svc #0
+    cbnz x0, 1f
     mov x8, #64
     mov x0, #1
     adr x1, message
@@ -67,6 +90,15 @@ _start:
     ecall
     li t0, -9
     bne a0, t0, 1f
+    li a7, 56
+    li a0, -100
+    lla a1, path
+    li a2, 0
+    ecall
+    bltz a0, 1f
+    li a7, 57
+    ecall
+    bnez a0, 1f
     li a7, 64
     li a0, 1
     lla a1, message

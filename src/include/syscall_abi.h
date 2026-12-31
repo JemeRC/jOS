@@ -136,6 +136,8 @@ typedef struct SysEnvVar {
 #define SYS_ERR_ABI          -22
 #define SYS_ERR_IO           -23
 #define SYS_ERR_NOSPC        -24
+#define SYS_ERR_ANDROID      -25
+#define SYS_ERR_IOS          -26
 
 // Open flags (mirror VFS_O_*).
 #define SYS_O_RDONLY         (1U << 0)

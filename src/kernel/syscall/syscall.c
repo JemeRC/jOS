@@ -628,6 +628,8 @@ static long sys_spawn(UINT64 path_user, UINT64 argv_user, UINT64 flags, int from
         if (erc == EXEC_ERR_MACH) return SYS_ERR_DARWIN;
         if (erc == EXEC_ERR_INSTALLER) return SYS_ERR_INSTALLER;
         if (erc == EXEC_ERR_RUNTIME) return SYS_ERR_WINRT;
+        if (erc == EXEC_ERR_ANDROID) return SYS_ERR_ANDROID;
+        if (erc == EXEC_ERR_IOS) return SYS_ERR_IOS;
         if (erc == EXEC_ERR_ABI) return SYS_ERR_ABI;
         if (erc == EXEC_ERR_NOMEM) return SYS_ERR_NOMEM;
         return SYS_ERR_INVAL;
@@ -831,9 +833,17 @@ long syscall_dispatch_from_user(UINT64 num,
                                 UINT64 a0, UINT64 a1, UINT64 a2,
                                 UINT64 a3, UINT64 a4, UINT64 a5) {
     task_check_interrupt();
-    long result = task_current()->abi == ABI_LINUX
-        ? linux_dispatch(num, a0, a1, a2)
-        : syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
+    long result;
+    switch (task_current()->abi) {
+        case ABI_LINUX:
+            result = linux_dispatch(num, a0, a1, a2);
+            break;
+        case ABI_JOS:
+        case ABI_WINDOWS: // User-mode PE runtime uses native jOS calls.
+            result = syscall_dispatch_internal(num, a0, a1, a2, a3, a4, a5, 1);
+            break;
+        default: result = SYS_ERR_ABI;
+    }
     task_check_interrupt();
     return result;
 }

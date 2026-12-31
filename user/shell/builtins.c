@@ -1,5 +1,5 @@
 #include "sh.h"
-#include <image.h>
+#include <package.h>
 
 const char* const sh_builtins[] = {
     "help", "pid", "exit", "cd", "pwd", "mkdir", "touch", "rm", "rmdir", "cp", "mv",
@@ -111,6 +111,12 @@ static int environment(int argc, char** argv) {
 }
 
 // Inspect bytes only. A filename extension never selects the execution ABI.
+static int read_package(void* source, UINT64 offset, UINT8* out, UINT32 len) {
+    int fd = *(int*)source;
+    if (sys_seek(fd, (long)offset, SYS_SEEK_SET) != (long)offset) return -1;
+    return sys_read(fd, out, len) == (long)len ? 0 : -1;
+}
+
 static int describe_file(const char* path) {
     static UINT8 head[4096];
     long fd = sys_open(path, SYS_O_RDONLY);
@@ -123,7 +129,10 @@ static int describe_file(const char* path) {
     }
     long n = sys_read((int)fd, head, sizeof(head));
     ImageInfo info = image_probe(head, n > 0 ? (UINT64)n : 0);
-    if (info.format == IMAGE_COMPOUND) {
+    if (info.format == IMAGE_ZIP) {
+        int source = (int)fd;
+        info.format = package_probe(read_package, &source, st.size);
+    } else if (info.format == IMAGE_COMPOUND) {
         UINT64 off = image_directory_offset(head);
         UINT8 root[128];
         if (off && sys_seek((int)fd, (long)off, SYS_SEEK_SET) == (long)off &&
@@ -138,7 +147,15 @@ static int describe_file(const char* path) {
         case IMAGE_ELF64: u_puts("ELF64"); break;
         case IMAGE_PE64: u_puts("PE32+"); break;
         case IMAGE_PE32: u_puts("PE32"); break;
-        case IMAGE_MACH64: u_puts("Mach-O 64"); break;
+        case IMAGE_MACH64:
+            u_puts("Mach-O 64");
+            if (info.platform == PLATFORM_MACOS) u_puts(" macOS");
+            if (info.platform == PLATFORM_IOS) u_puts(" iOS");
+            break;
+        case IMAGE_ZIP: u_puts("ZIP archive"); break;
+        case IMAGE_APK: u_puts("Android APK package"); break;
+        case IMAGE_DEX: u_puts("Android DEX bytecode"); break;
+        case IMAGE_IPA: u_puts("iOS IPA package"); break;
         case IMAGE_MACH_FAT: u_puts("Mach-O universal"); break;
         case IMAGE_INSTALLER: u_puts("Windows Installer database (MSI/MSM/PCP)"); break;
         case IMAGE_COMPOUND: u_puts("compound document"); break;

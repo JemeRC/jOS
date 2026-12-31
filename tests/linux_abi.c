@@ -23,6 +23,22 @@ int main(void) {
     enum { CWD=17, DUP=23, CD=49, CLOSE=57, PIPE=59, SEEK=62, READ=63,
            WRITE=64, EXIT=93, GROUP=94, YIELD=124, PID=172, PPID=173, BRK=214 };
 #endif
+#if JOS_TEST_LINUX_X64
+    const UINT64 openat_nr = 257;
+    assert(!linux_dispatch(2, 128, 01001, 42));
+    assert(op == SYS_OPEN && arg[0] == 128 && arg[1] == (SYS_O_WRONLY | SYS_O_TRUNC) && !arg[2]);
+#else
+    const UINT64 openat_nr = 56;
+#endif
+    assert(!linux_dispatch(openat_nr, (UINT32)-100, 128, 0));
+    assert(op == SYS_OPEN && arg[0] == 128 && arg[1] == SYS_O_RDONLY && !arg[2]);
+    assert(!linux_dispatch(openat_nr, (UINT64)-100, 42, 02002));
+    assert(op == SYS_OPEN && arg[0] == 42 && arg[1] == (SYS_O_RDWR | SYS_O_APPEND));
+    op = SYS_COUNT;
+    assert(linux_dispatch(openat_nr, 3, 42, 0) == -38);
+    assert(linux_dispatch(openat_nr, -100, 42, 0100) == -22);
+    assert(linux_dispatch(openat_nr, -100, 42, 01000) == -22);
+    assert(linux_dispatch(openat_nr, -100, 42, 3) == -22 && op == SYS_COUNT);
     // Native SYS_SPAWN is not a supported Linux syscall on either table.
     op = SYS_COUNT;
     assert(linux_dispatch(15, 0, 0, 0) == -38);

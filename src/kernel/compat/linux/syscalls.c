@@ -44,6 +44,22 @@ static long linux_error(long rc) {
 long linux_dispatch(UINT64 nr, UINT64 a, UINT64 b, UINT64 c) {
     if (nr >= sizeof(operations) || !operations[nr]) return -38;
     UINT64 op = operations[nr] - 1U;
+    if (op == SYS_OPEN) {
+        // Only existing paths. Never forward a Linux bitmask to the native VFS.
+        // openat is relative to the current working directory (AT_FDCWD).
+        if (!LINUX_ABI_X64 || nr != 2) {
+            if ((UINT32)a != (UINT32)-100) return -38;
+            a = b;
+            b = c;
+        }
+        UINT32 flags = (UINT32)b;
+        if ((flags & ~(3U | 02000U | 01000U)) || (flags & 3U) == 3U) return -22;
+        b = (flags & 3U) + 1U; // RDONLY, WRONLY, RDWR
+        if ((flags & 01000U) && b == SYS_O_RDONLY) return -22;
+        if (flags & 01000U) b |= SYS_O_TRUNC;
+        if (flags & 02000U) b |= SYS_O_APPEND;
+        c = 0;
+    }
     if (op == SYS_EXIT) a &= 255U;
     if (op == SYS_FCNTL) {
         b = SYS_F_DUPFD;

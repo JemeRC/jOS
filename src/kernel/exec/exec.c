@@ -1,5 +1,6 @@
 // Shared VFS snapshot, image selection and task launch.
 #include <exec/exec.h>
+#include <compat/registry.h>
 #include <arch/capabilities.h>
 #include <fs/system.h>
 extern const UserImage g_sh_images[];
@@ -70,6 +71,8 @@ const char* exec_strerror(int err) {
         case EXEC_ERR_RUNTIME: return "unsupported Windows runtime feature";
         case EXEC_ERR_MACH: return "Mach-O requires a Darwin runtime";
         case EXEC_ERR_INSTALLER: return "Windows Installer database";
+        case EXEC_ERR_ANDROID: return "Android runtime unavailable";
+        case EXEC_ERR_IOS: return "iOS runtime unavailable";
         case EXEC_ERR_ABI: return "ABI mismatch";
         default:               return "unknown error";
     }
@@ -78,26 +81,16 @@ const char* exec_strerror(int err) {
 int exec_load_memory(const UINT8* data, UINT64 size, UINT32 flags, ExecImage* out) {
     if (!g_exec_ready || !data || !out) return EXEC_ERR_INVAL;
     if (size > EXEC_MAX_FILE_SIZE) return EXEC_ERR_TOOLARGE;
-    ImageInfo info = image_probe(data, size);
-    if ((flags & SYS_SPAWN_LINUX) && info.format != IMAGE_ELF64)
-        return EXEC_ERR_ABI;
-    switch (info.format) {
-        case IMAGE_ELF64: {
-            int rc = elf64_load_memory(data, size, out);
-            if (rc == EXEC_OK && (flags & SYS_SPAWN_LINUX)) out->abi = ABI_LINUX;
-            return rc;
-        }
-        case IMAGE_PE64:
-            if (info.cpu != ARCH_IMAGE_CPU) return EXEC_ERR_ARCH;
-            return pe64_load_memory(data, size, out);
-        case IMAGE_PE32: return EXEC_ERR_RUNTIME;
-        case IMAGE_MACH64:
-            if (info.cpu != ARCH_IMAGE_CPU) return EXEC_ERR_ARCH;
-            return EXEC_ERR_MACH;
-        case IMAGE_MACH_FAT: return EXEC_ERR_MACH;
-        case IMAGE_INSTALLER: return EXEC_ERR_INSTALLER;
-        default: return EXEC_ERR_FORMAT;
+    const CompatProfile* profile;
+    int rc = compat_select(compat_identify(data, size), ARCH_IMAGE_CPU, flags, &profile);
+    if (rc != EXEC_OK) return rc;
+    switch (profile->loader) {
+        case LOAD_ELF64: rc = elf64_load_memory(data, size, out); break;
+        case LOAD_PE64: rc = pe64_load_memory(data, size, out); break;
+        default: return EXEC_ERR_ABI;
     }
+    if (rc == EXEC_OK) out->abi = profile->abi;
+    return rc;
 }
 
 static int exec_load_vfs(const char* path, UINT32 flags, ExecImage* out) {

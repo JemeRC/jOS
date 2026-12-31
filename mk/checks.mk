@@ -91,6 +91,8 @@ check-exec:
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/exec_formats.c \
 		$(SOURCE_DIR)/kernel/compat/windows/pe_plan.c -o $(BUILD_DIR)/tests/exec-formats
 	$(BUILD_DIR)/tests/exec-formats
+	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/compat.c $(SOURCE_DIR)/kernel/compat/registry.c -o $(BUILD_DIR)/tests/compat
+	python3 -B tests/compat.py $(BUILD_DIR)/tests/compat
 	$(HOST_CC) $(EXEC_TEST_FLAGS) tests/winrt.c -o $(BUILD_DIR)/tests/winrt
 	$(BUILD_DIR)/tests/winrt
 

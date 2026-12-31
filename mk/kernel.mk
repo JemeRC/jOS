@@ -7,6 +7,7 @@ KERNEL_COMMON_SRCS = \
 	$(SOURCE_DIR)/kernel/arch/capabilities.c \
 	$(SOURCE_DIR)/kernel/arch/irq.c \
 	$(SOURCE_DIR)/kernel/arch/time.c \
+	$(SOURCE_DIR)/kernel/compat/registry.c \
 	$(SOURCE_DIR)/kernel/compat/linux/syscalls.c \
 	$(SOURCE_DIR)/kernel/compat/windows/pe64.c \
 	$(SOURCE_DIR)/kernel/compat/windows/pe_plan.c \
