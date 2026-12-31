@@ -4,6 +4,7 @@
 #include <drivers/bus/discovery.h>
 #include <mm/pmm.h>
 #include <mm/vmm.h>
+#include <lib/klog.h>
 
 #define REG16(base, offset) (*(volatile UINT16*)((base) + (offset)))
 #define REG32(base, offset) (*(volatile UINT32*)((base) + (offset)))
@@ -57,9 +58,14 @@ static volatile UINT8* region(const Device* d, const BootInfo* boot, UINT32 bar,
     UINT64 base = d->bars[bar] & ~15U;
     if (kind == 2 && bar < 5) base |= (UINT64)d->bars[bar+1] << 32;
     else if (kind) return 0;
-    if (!base || base >= (1ULL<<39)) return 0;
+    // OVMF may place a 64-bit PCI BAR above the 512 GiB pre-mapped
+    // window. Only map the requested pages, never the gap up to the BAR.
+    // Keep MMIO in the first 64 TiB of the x86-64 higher half.
+    const UINT64 limit = 1ULL << 46;
+    if (!base || base >= limit || (UINT64)off + length > limit - base) return 0;
     UINT64 start = base + off, end = start + length;
-    if (end > (1ULL<<39) || end > ~0ULL - boot->HhdmOffset) return 0;
+    if (boot->HhdmOffset >= VMM_KERNEL_BASE ||
+        end > VMM_KERNEL_BASE - boot->HhdmOffset) return 0;
     const MemoryDescriptor* map = (const MemoryDescriptor*)
         (boot->HhdmOffset + boot->MemoryMap.DescriptorsAddress);
     UINT64 first = start & ~(PAGE_SIZE-1);
@@ -93,7 +99,15 @@ int virtio_pci_open(const Device* d, const BootInfo* boot, VirtioPci* p, VirtioP
             UINT32 offset = pci_config_read(bdf, cap+8);
             UINT32 size = pci_config_read(bdf, cap+12);
             volatile UINT8* ptr = region(d, boot, bar, offset, size);
-            if (type == 1 && size >= 56 && !p->common) p->common = ptr;
+            if (!ptr) {
+                klog_warn("pci", "Cannot map VirtIO capability %u BAR %u offset=%u size=%u",
+                          type, bar, offset, size);
+            }
+            if (type == 1 && size >= 56 && !p->common) {
+                p->common = ptr;
+                if (ptr) klog_info("pci", "VirtIO common registers at 0x%llx",
+                                   (unsigned long long)((UINT64)ptr - boot->HhdmOffset));
+            }
             if (type == 2 && size >= 2 && !p->notify) {
                 p->multiplier = pci_config_read(bdf, cap+16);
                 p->notify_size = size;

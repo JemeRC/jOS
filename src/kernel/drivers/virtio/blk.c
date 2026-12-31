@@ -68,12 +68,16 @@ static int probe(Device* d) {
     if (!phys) return BLOCK_IO;
     VirtioPort port;
     if (!open_port(s, d, &port) || (port.legacy && phys >> 44)) {
+        klog_warn("virtio", "Cannot open transport at 0x%llx", (unsigned long long)d->address);
         pmm_free_pages(phys, VQ_PAGES);
         return BLOCK_IO;
     }
     s->owner = d;
     int rc = virtio_start(&s->disk, port, (UINT8*)(boot_info->HhdmOffset + phys), phys);
     if (rc) {
+        klog_warn("virtio", "Queue setup failed (%d), status=%u max=%u ready=%u",
+                  rc, port.read(port.ctx, VR_STATUS), port.read(port.ctx, VR_MAX),
+                  port.read(port.ctx, port.legacy ? VR_PFN : VR_READY));
         release(s);
         return rc;
     }

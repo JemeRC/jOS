@@ -120,6 +120,7 @@ static void partition_tests(void) {
 
 static UINT32 config[64];
 static int mappings;
+static UINT64 mmio_base = 0x100000;
 
 UINT32 pci_config_read(UINT16 bdf, UINT8 off) {
     assert(bdf == 8);
@@ -130,7 +131,7 @@ void pci_command_write(UINT16 bdf, UINT16 value) {
     config[1] = (config[1] & 0xffff0000) | value;
 }
 int vmm_map_page(UINT64 va, UINT64 pa, UINT64 flags) {
-    assert(!(va & 4095) && pa >= 0x100000 && pa < 0x104000);
+    assert(!(va & 4095) && pa >= mmio_base && pa < mmio_base + 0x4000);
     assert(flags == (VMM_FLAG_DEVICE | VMM_FLAG_WRITE));
     mappings++;
     return 1;
@@ -164,6 +165,27 @@ static void pci_test(void) {
     assert(port.read(port.ctx, VR_CAPACITY) == 10);
     virtio_pci_close(&pci);
     assert(!(config[1] & 0xffff));
+    // Model a firmware-assigned 64-bit BAR outside the initial direct map.
+    mmio_base = (1ULL << 40) + 0x100000;
+    dev.bars[5] = (UINT32)(mmio_base >> 32);
+    boot.HhdmOffset = (UINT64)mmio - mmio_base;
+    mappings = 0;
+    assert(virtio_pci_open(&dev, &boot, &pci, &port) && mappings == 4);
+    assert(port.read(port.ctx, VR_CAPACITY) == 10);
+    virtio_pci_close(&pci);
+    // Reject mappings into RAM, out of the window, or into the kernel.
+    MemoryDescriptor ram = { .PhysicalStart = mmio_base, .NumberOfPages = 4, .Type = MEM_USABLE };
+    boot.MemoryMap.DescriptorCount = 1;
+    boot.MemoryMap.DescriptorsAddress = (UINT64)&ram - boot.HhdmOffset;
+    mappings = 0;
+    assert(!virtio_pci_open(&dev, &boot, &pci, &port) && !mappings);
+    boot.MemoryMap.DescriptorCount = 0;
+    dev.bars[5] = 1U << 14;
+    assert(!virtio_pci_open(&dev, &boot, &pci, &port) && !mappings);
+    dev.bars[5] = (UINT32)(mmio_base >> 32);
+    boot.HhdmOffset = VMM_KERNEL_BASE - mmio_base;
+    assert(!virtio_pci_open(&dev, &boot, &pci, &port) && !mappings);
+    boot.HhdmOffset = (UINT64)mmio - mmio_base;
     config[16] = 9 | (0x40<<8) | (20<<16) | (1<<24);
     assert(!virtio_pci_open(&dev, &boot, &pci, &port));
     config[16] = 9 | (8<<16) | (1<<24);
