@@ -12,7 +12,7 @@ This is a proposed sequence. The [Alpha VII guide](alpha-vii.md) and
 
 | Version | Deliverable | How to tell it is ready |
 | --- | --- | --- |
-| VII.0 | Stabilize the persistent system and three CPU ports | A clean checkout passes `make check`, `make check-riscv-fp` and both UEFI builds. Record separate firmware boot results. Reboot a copy of an older disk and verify the original remains unchanged. |
+| VII.0 | Stabilize the persistent system and three CPU ports | A clean checkout passes `make check`, `make check-riscv-fp` and `make check-uefi`. Record the firmware boot results. Reboot a copy of an older disk and verify the original remains unchanged. |
 | VII.1 | Upgrade installed programs with rollback | Record architecture, FP profile and program versions. Stage a matching set of `/bin` and `/sbin` on a new image. A failed upgrade leaves the old disk bootable. Preserve `/home`, `/etc` and user-created files byte for byte. |
 | VII.2 | Make storage failures reproducible | Inject failures during extension, truncation, directory moves, disk-full handling and sync. Remount each result. Require either verified data or an explicit recovery diagnostic. Keep [offline recovery](fat32.md#offline-recovery) conservative. |
 | VII.3 | Strengthen process and descriptor lifetimes | Stress-test orphan cleanup, exercise interrupted pipe I/O and release descriptors, address spaces and floating-point state on every exit path. Repeat 1,000 spawn, pipe and exit cycles and compare free pages, open files and live tasks after warm-up. |

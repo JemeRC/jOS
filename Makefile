@@ -35,7 +35,7 @@ KRNL64_ELF_NAME = 'KRNL64  ELF'
         debug-efi debug-efi-aa64 debug-bios-64 debug-arm64 debug-riscv64 \
         check check-host check-system check-storage check-foundation check-exec check-abi \
         check-soft-float check-cpu check-math check-hard-float check-fat32 \
-        check-efi check-efi-aa64 \
+        check-efi check-efi-aa64 check-uefi \
         check-architectures check-shell check-riscv-fp check-fat32-qemu
 
 run: run-bios-64

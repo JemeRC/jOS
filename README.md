@@ -54,6 +54,7 @@ and refuses conflicting live chains.
 | `make run DATA_IMAGE=build/linux.img` | Attach an extra disk read-only. See the [ext2 walkthrough](docs/storage.md#read-an-ext2-volume). |
 | `make check-ext2` | Test the read-only driver and optionally run against volumes made by `mke2fs` |
 | `make check-system` | Test normal boot, FAT32 persistence, ext2 transfers, package identification and recovery on three QEMU targets |
+| `make check-uefi` | Install with OVMF and AAVMF, then read the same temporary roots through BIOS and Arm virt |
 | `make check` | Host checks, normal boot checks and debug serial suites on all three architectures |
 
 See the [FAT32 guide](docs/fat32.md) for disk selection, recovery and limits,
@@ -240,6 +241,7 @@ QEMU logging and respect the same `DEBUG` setting.
 - **Incremental builds** track headers, linker scripts and embedded ELF and PE files. Run `make clean` once if you have objects from the old build system. Then use commands such as `make -j4 bios-64`. Cleaning removes `build/` and keeps `debug/`.
 - **To check both prompts**, run `make check-shell` with Python 3 and QEMU installed. The [serial test](tests/shell_smoke.py) checks heap and pipe test results, working directories, file operations, command lookup, redirection, binary transfers through pipelines, line editing, job control and the transition to jShell after `exit`.
 - **For interrupt and reset traces**, use a debug target. For example, `make debug-bios-64` writes `debug/qemu_debug_64.log`. Debug targets pass `-no-reboot -no-shutdown` to QEMU and keep serial output in the terminal.
+- **Split UEFI firmware** uses a matching `_VARS` template next to the `_CODE` image. QEMU snapshots firmware variables and the EFI boot medium. A normal run still saves changes to the separate system disk.
 - **If UEFI firmware detection fails**, replace the paths below with the firmware files installed on your host. Choose the command for your target.
 
 ```sh

@@ -35,11 +35,11 @@ lists the supported operations and the stack layout.
 
 The [roadmap to Alpha VIII](alpha-viii.md) describes the work after
 stabilization. The [GitHub workflow](../.github/workflows/kernel.yml)
-runs the host, QEMU and firmware build checks for changes to master.
+runs the host, QEMU and firmware boot checks for changes to master.
 
 1. Run `make check-host` with e2fsprogs available. Confirm that the external ext2 images were exercised as well as the built-in fixtures.
 2. Run `make check` for normal boots and debug serial tests on x86-64 BIOS, AArch64 virt and RV64 virt. Verify the [two-disk scenario](../tests/system_smoke.py), read-only restart and recovery into jShell.
-3. Exercise `make check-riscv-fp` with the RV64 floating-point variants. The `check-efi` and `check-efi-aa64` targets check firmware paths. Boot with `make run-efi` and `make run-efi-aa64` to exercise each firmware path.
+3. Exercise `make check-riscv-fp` with the RV64 floating-point variants. Run `make check-uefi` to install through OVMF and AAVMF, verify the on-disk binaries and boot the same roots read-only via x86 BIOS and AArch64 virt.
 4. Reboot a copy of a previous root volume and verify user data and installed programs. Test the updated shell on a fresh volume as well.
 
 For storage, prioritize recovery after interrupted FAT32 writes and

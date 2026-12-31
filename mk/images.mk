@@ -1,6 +1,20 @@
 # ==============================================================================
 # UEFI BUILD & RUN RULES (x86_64)
 # ==============================================================================
+# Split firmware has a read-only code image and a template for NVRAM.
+# Keep variable writes private to this VM. Combined images still use -bios.
+firmware_vars = $(subst _CODE,_VARS,$(1))
+pflash_args = -drive if=pflash,unit=0,format=raw,readonly=on,file="$(1)" \
+              -drive if=pflash,unit=1,format=raw,snapshot=on,file="$(call firmware_vars,$(1))"
+firmware_args = $(if $(and $(findstring _CODE,$(1)),$(wildcard $(call firmware_vars,$(1)))),\
+                     $(call pflash_args,$(1)),-bios "$(1)")
+
+UEFI_X64_VM = qemu-system-x86_64 -m 512 $(call firmware_args,$(OPEN_VIRTUAL_MACHINE_FIRMWARE)) \
+              -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img,snapshot=on
+UEFI_AA64_VM = qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a57 -m 1024 \
+               $(call firmware_args,$(ARM_VIRTUAL_MACHINE_FIRMWARE)) -device ramfb \
+               -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio,snapshot=on
+
 efi: $(BUILD_DIR)/disk_efi.img
 	@echo "> jOS UEFI (x86_64) Build Complete!"
 
@@ -22,12 +36,11 @@ $(BUILD_DIR)/disk_efi.img: $(BUILD_DIR)/BOOTX64.EFI $(BUILD_DIR)/KRNL64.ELF
 check-efi:
 	@test -f "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set OPEN_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
-run-efi: private QEMU_CMD = qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi.img $(QEMU_SERIAL)
+run-efi: private QEMU_CMD = $(UEFI_X64_VM) $(QEMU_SERIAL)
 run-efi: check-efi efi
 	$(start_vm)
 
-debug-efi: private QEMU_CMD = qemu-system-x86_64 -bios "$(OPEN_VIRTUAL_MACHINE_FIRMWARE)" -net none \
-		-drive format=raw,file=$(BUILD_DIR)/disk_efi.img \
+debug-efi: private QEMU_CMD = $(UEFI_X64_VM) \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi.log \
 		$(QEMU_SERIAL)
@@ -59,13 +72,11 @@ $(BUILD_DIR)/disk_efi_aa64.img: $(BUILD_DIR)/BOOTAA64.EFI $(BUILD_DIR)/KRNL64_AA
 check-efi-aa64:
 	@test -f "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" && test -r "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" || { echo "Missing firmware. Set ARM_VIRTUAL_MACHINE_FIRMWARE=/path/to/firmware.fd" >&2; exit 1; }
 
-run-efi-aa64: private QEMU_CMD = qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a57 -m 1024 -bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none -drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio $(QEMU_SERIAL)
+run-efi-aa64: private QEMU_CMD = $(UEFI_AA64_VM) -display gtk $(QEMU_SERIAL)
 run-efi-aa64: check-efi-aa64 efi-aa64
 	$(start_vm)
 
-debug-efi-aa64: private QEMU_CMD = qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a57 -m 1024 \
-		-bios "$(ARM_VIRTUAL_MACHINE_FIRMWARE)" -device ramfb -display gtk -net none \
-		-drive format=raw,file=$(BUILD_DIR)/disk_efi_aa64.img,if=virtio \
+debug-efi-aa64: private QEMU_CMD = $(UEFI_AA64_VM) -display gtk \
 		-no-reboot -no-shutdown \
 		-d int,cpu_reset -D $(DEBUG_DIR)/qemu_debug_efi_aa64.log \
 		$(QEMU_SERIAL)

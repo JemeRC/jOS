@@ -213,13 +213,17 @@ def main(image, arch="x86_64"):
             storage_image.verify(disk.read(), saved=True)
 
 
-def run_guest(image, arch, disk, verify_saved, console=check_console, data_disk=None):
+def run_guest(image, arch, disk, verify_saved, console=check_console, data_disk=None,
+              firmware_vm=None):
     args = [
         "qemu-system-x86_64", "-display", "none", "-monitor", "none",
         "-serial", "stdio", "-no-reboot", "-net", "none",
         "-drive", f"file={image},format=raw,if=ide,index=0,snapshot=on",
     ]
-    if arch in ("aarch64", "riscv64"):
+    if firmware_vm:
+        args = [*firmware_vm, "-display", "none", "-monitor", "none",
+                "-serial", "stdio", "-no-reboot"]
+    elif arch in ("aarch64", "riscv64"):
         arm = arch == "aarch64"
         stage = "stage2_aa64.elf" if arm else "stage2_riscv64.elf"
         addr = "0x44000000" if arm else "0x84000000"

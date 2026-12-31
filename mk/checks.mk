@@ -119,13 +119,17 @@ ifeq ($(DEBUG),0)
 check-architectures check-shell check-riscv-fp check-fat32-qemu:
 	@$(MAKE) DEBUG=1 $@
 
+check-uefi: check-efi check-efi-aa64 efi efi-aa64 bios-64 arm64
+	python3 -B tests/uefi_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64 $(UEFI_X64_VM)
+	python3 -B tests/uefi_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64 $(UEFI_AA64_VM)
+
 check-system: bios-64 arm64 riscv64
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 else
-check-system:
-	@$(MAKE) DEBUG=0 check-system
+check-system check-uefi:
+	@$(MAKE) DEBUG=0 $@
 
 check-fat32-qemu: check-fat32 bios-64 arm64 riscv64
 	python3 -B tests/fat32_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
