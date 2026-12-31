@@ -80,7 +80,8 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 
 - 512-byte sectors, one or two mirrored FATs, power-of-two cluster sizes
   through 64 KiB, and 65,525 to 1,048,576 data clusters. The FAT is cached
-  in RAM. Mounting scans reachable directories and checks cluster ownership.
+  in RAM. Contiguous allocations are initialized and mirrored in runs
+  within a FAT sector before being attached to the live chain. Mounting scans reachable directories and checks cluster ownership.
 - Files and directories can have up to 63 printable ASCII characters per component.
   Names with spaces must be quoted in the shell. Trailing dots, trailing
   spaces and FAT-reserved characters are rejected. Long names have a short
@@ -100,6 +101,30 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 - The [shared ABI](../src/include/syscall_abi.h) defines `SYS_MOUNT`,
   `SYS_UMOUNT`, `SYS_SYNC` and `SYS_FSINFO`. `SYS_ERR_NOSPC` maps to
   `ENOSPC` in jLibC and the Linux adapter.
+
+## Offline recovery
+
+Stop QEMU before inspecting a disk. Keep the original file. The
+[checker](../tools/check_root.py) accepts only the 37 MiB jOS Root image
+created by [root_image.py](../tools/root_image.py).
+
+```sh
+python3 tools/check_root.py jos-root-x86_64-hard.img
+python3 tools/check_root.py jos-root-x86_64-hard.img --recover-to jos-root-recovered.img
+make run ROOT_IMAGE=jos-root-recovered.img
+```
+
+Inspection returns 0 for consistent allocation, 1 for recoverable issues
+and 2 for an unsupported layout, ambiguous damage or an I/O error. The
+checker walks directories iteratively, compares both FAT copies for all
+live chains and checks lengths, ownership, parent links and FSInfo.
+Recovery frees unreachable allocations and refreshes the free-space hints
+in a new image. An existing output path is refused.
+
+This is useful after an interrupted allocation. The checker cannot
+restore lost payload bytes, resolve conflicting live links, repair a
+partial installation or guarantee a consistent rename after power loss.
+Keep a backup even when the allocation check succeeds.
 
 ## Verification
 

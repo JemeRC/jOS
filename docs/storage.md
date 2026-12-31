@@ -67,7 +67,9 @@ The [ext2 reader](../src/kernel/fs/ext2/disk.c) accepts clean classic
 revision 0 or 1 volumes with 1, 2 or 4 KiB blocks. It checks the block
 group metadata and allocation bitmaps, follows direct and up to three
 levels of indirect pointers and returns zeroes for sparse holes. Names
-are case-sensitive. The first implementation caps volume geometry at
+are case-sensitive. A 16-sector cache belongs to each read-only mount.
+Unmounting discards it. Keep the underlying image unchanged while mounted.
+The first implementation caps volume geometry at
 4096 block groups and directory size at 16 MiB. Directory listings skip
 components longer than 63 bytes, symbolic links and special files.
 Journaled volumes, extents, checksummed metadata and unsupported feature

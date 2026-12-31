@@ -66,11 +66,16 @@ The [adapter](../src/kernel/compat/linux/syscalls.c) translates an allowlist int
 
 | Area | Supported subset |
 | --- | --- |
-| Descriptors | read, write, close, lseek, dup, pipe on x86-64 and pipe2 with zero flags on AArch64 and RV64 |
+| Descriptors | read, write, close, lseek, dup and dup3 (zero flags or `O_CLOEXEC`). x86-64 additionally has dup2 and pipe. AArch64 and RV64 have pipe2 with zero flags. |
+| fcntl | F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL and F_SETFL. Only the close-on-exec descriptor bit, access modes and append status are represented. |
 | Process | getpid, getppid, sched_yield, exit, exit_group for single-threaded processes |
 | Paths | chdir and getcwd, including the terminating NUL in the Linux return count |
-| Existing files | `openat(AT_FDCWD, path, flags)` on all three CPUs, plus `open` on x86-64. Access modes, append and writable truncation are supported. Other directory descriptors return ENOSYS. Creation, close-on-exec and other unsupported flags return EINVAL. |
+| Existing files | `openat(AT_FDCWD, path, flags)` on all three CPUs, plus `open` on x86-64. Access modes, append, writable truncation and `O_CLOEXEC` are supported. Other directory descriptors return ENOSYS. Creation and other unsupported flags return EINVAL. |
 | Memory | brk in the existing 4 MiB jOS heap window, returning the unchanged break on failure |
+
+Each task currently owns a private descriptor table. The adapter can set
+`FD_CLOEXEC` after allocation before returning to user code. Shared
+descriptor tables would require setting this bit at allocation time.
 
 Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB user stack. Broken pipes return EPIPE without SIGPIPE delivery. The current ABI lacks mmap, TLS, signals, threads, a dynamic linker and a complete process environment. Ordinary glibc and musl programs are outside this preview. Linux kernel modules require separate driver work.
 

@@ -6,7 +6,8 @@ jOS is an independent, Unix-like operating system written in C and assembly. It 
 
 This branch is a development preview. The [Alpha VII guide](docs/alpha-vii.md)
 maps the kernel directories, explains what each application profile can run
-and lists the remaining release checks. To try the new shell alongside an
+and lists the remaining release checks. The [roadmap to Alpha VIII](docs/alpha-viii.md)
+sets the order of work and acceptance tests. To try the new shell alongside an
 existing installation, start with `make run ROOT_IMAGE=jos-root-vii-x86_64-hard.img`.
 Choose a different image name for each CPU and floating-point profile.
 
@@ -40,6 +41,10 @@ Files in `/tmp` live in RAM. The kernel supplies `/dev` and read-only [`/proc` s
 already installed user programs. To try updated binaries on a fresh disk,
 use `make run ROOT_IMAGE=jos-root-experiment.img`. Reuse that name for later
 sessions. Older home, FAT32 and scratch images stay separate.
+
+If a write is interrupted, stop the VM and [inspect the root image](docs/fat32.md#offline-recovery)
+with `python3 tools/check_root.py IMAGE`. Recovery writes a separate image
+and refuses conflicting live chains.
 
 | Command on the host | What it runs |
 | --- | --- |
@@ -94,7 +99,7 @@ linux /bin/abi-probe
 linux abi-probe | cat
 ```
 
-Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors, then opens `/bin/sh` with `openat` and closes it before writing its message. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
+Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors, opens `/bin/sh` with `openat`, checks the close-on-exec flag with `fcntl` and closes the descriptor. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
 
 Use `make check-abi` for host syscall tests, `make check-exec` for format and Windows runtime tests and `make check-architectures` for those tests plus the serial suite on x86-64 BIOS, AArch64 virt and RV64 virt. The latter requires the build tools and QEMU programs for all three targets listed below.
 
@@ -109,7 +114,7 @@ The kernel manages physical and virtual memory, handles interrupts, schedules ta
 For the x86-64 BIOS target on Linux, install Git, Python 3, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b alpha-vii/foundation https://github.com/JemeRC/jOS.git
+git clone https://github.com/JemeRC/jOS.git
 cd jOS
 make run
 ```
@@ -141,7 +146,7 @@ export PATH=/bin
 | Task | Commands and keys |
 | --- | --- |
 | Navigate | `cd` goes to `$HOME`, `cd -` returns to the previous directory, and `pwd` prints the absolute path. Paths accept `.`, `..` and repeated slashes. |
-| Manage files | `mkdir`, `touch`, `rm`, `rmdir`, `cp` and `mv`. Supply a new destination filename for `cp` and `mv`. Both operate on regular files and refuse to overwrite a file. |
+| Manage files | `mkdir`, `touch`, `rm`, `rmdir`, `cp` and `mv`. Use `cp file1 file2 folder/` or `mv file folder/` to keep basenames. A single regular file can also use a new filename. Existing files are preserved. Moves stay on one volume. |
 | Inspect a file | `file PATH` reports the recognized format and CPU when available. |
 | Run programs | Names are looked up in `PATH` (initially `/bin`). A name containing `/` runs directly. Use `;` to separate commands. |
 | Redirect files | `<` reads from a file, `>` creates or truncates a file, and `>>` appends. Quote filenames that contain spaces or operators. |
@@ -258,9 +263,11 @@ The user build links jLibC into each native program. Run `make -C jLibC test` fo
 
 For the `unistd.h` wrappers, `sys_chdir(path)` returns zero on success. `sys_getcwd(buf, capacity)` writes a NUL-terminated absolute path and returns its length excluding the terminator. A `SYS_PATH_MAX` buffer (256 bytes) fits every valid working directory. A short buffer returns `SYS_ERR_NAMETOOLONG` without changing the destination. Both calls return negative error codes on failure.
 
-## Longer-term goals
+## Next milestones
 
-Next steps include recoverable filesystem updates, user logins, USB and networking drivers, and a graphical desktop with native applications.
+The [Alpha VIII plan](docs/alpha-viii.md) starts with recoverable upgrades
+and process cleanup. Its end-to-end test is a document edited, processed
+and recovered across boots on each of the three target CPUs.
 
 ## License
 
