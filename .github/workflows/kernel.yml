@@ -1,0 +1,35 @@
+name: Kernel and user space
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install build tools and emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang lld llvm nasm \
+            dosfstools mtools e2fsprogs qemu-system-arm qemu-system-misc qemu-system-x86
+          for tool in mke2fs qemu-system-x86_64 qemu-system-aarch64 qemu-system-riscv64; do
+            command -v "$tool"
+          done
+      - name: Test libraries, storage and all three CPUs
+        run: make -j2 check
+      - name: Boot the RV64 kernel with double, single and software floating point
+        run: make -j2 check-riscv-fp
+      - name: Build both UEFI images
+        run: make -j2 efi efi-aa64
