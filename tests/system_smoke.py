@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 
+import compat
 import ext2_test
 import fat32_image
 import root_image
@@ -25,6 +26,11 @@ def scenario(command, saved):
     command(b"mount " + partition + b" /mnt")
     command(b"cat /proc/mounts", partition + b" /mnt")
     command(b"df", partition + b" ext2 ro", b"KiB on /mnt\n")
+    command(b"file /mnt/mobile.bin", b"Android APK package")
+    command(b"/mnt/mobile.bin", b"Android runtime unavailable")
+    command(b"file /mnt/apple.bin", b"iOS IPA package")
+    command(b"/mnt/apple.bin", b"iOS runtime unavailable")
+    command(b"file /mnt/plain.apk", b"ZIP archive")
     command(b"cat /mnt/docs/Message.txt", b"\nhello ext2\n")
     command(b"echo denied > /mnt/docs/Message.txt", b"access denied")
     if not saved:
@@ -71,7 +77,12 @@ def main(image, arch):
     expected["/home/My Documents/ReadMe.TxT"] = ext2_test.NOTE
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / "volume"
-        raw.write_bytes(ext2_test.fixture(1024))
+        # Exercise seek-based file identification beyond the first 4096 bytes.
+        raw.write_bytes(ext2_test.fixture(1024, [
+            (b"mobile.bin", compat.archive("AndroidManifest.xml", "classes.dex")),
+            (b"apple.bin", compat.archive("Payload/Demo.app/Info.plist")),
+            (b"plain.apk", compat.archive("ordinary.txt")),
+        ]))
         data_disk = Path(tmp) / "linux.img"
         ext2_test.wrapper.wrap(raw, data_disk)
         original = data_disk.read_bytes()

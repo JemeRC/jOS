@@ -1,8 +1,8 @@
-# FAT32 in Alpha VI.3.3
+# FAT32 system volumes
 
 ## Persistent system disk
 
-The [normal run targets](../README.md#alpha-vi33-system-preview) use a separate
+The [normal run targets](../README.md#alpha-vii-development) use a separate
 VirtIO disk as `/`. The boot image contains the bootloader and kernel.
 [The image tool](../tools/root_image.py) uses exclusive creation, checks
 existing disks and never formats them. If validation fails, the VM starts
@@ -17,8 +17,8 @@ leaves those files in place and enters recovery. With no marker, the kernel
 tries the existing `/sbin/init`. A missing init or shell leads to jShell.
 
 A healthy installed system also works on a read-only disk. The shell
-starts at `/` and `cd` takes it to `/home`. `/tmp` and `/dev` are separate
-RAM and device mounts. The root cannot be unmounted. Use `df` to check
+starts at `/` and `cd` takes it to `/home`. `/tmp`, `/dev` and `/proc` are separate
+RAM, device and diagnostic mounts. The root cannot be unmounted. Use `df` to check
 the volume and access mode, then `sync` before closing QEMU.
 
 Each architecture and build profile gets a separate default image. Use a
@@ -31,9 +31,9 @@ debug guest.
 
 | Command | Behavior |
 | --- | --- |
-| `mount /dev/vda1 /mnt` | Mount an additional FAT32 partition on an empty directory. Use the actual device name, which may be `/dev/vdb1`. |
+| `mount /dev/vda1 /mnt` | Mount an additional FAT32 or [ext2](storage.md#read-an-ext2-volume) partition on an empty directory. Use the actual device name, which may be `/dev/vdb1`. |
 | `mount -r /dev/vda1 /mnt` | Request a read-only mount even on a writable test disk. |
-| `df` or `mount` | List FAT32 partitions, mount paths, access modes and free and total data space in KiB. |
+| `df` or `mount` | List mounted disk partitions, formats, paths, access modes and space in KiB. |
 | `sync` | Wait for writes and update the free-cluster hints in valid FSInfo sectors. |
 | `umount /mnt` | Sync and detach a mount. Close files and leave the directory first. |
 
@@ -81,15 +81,17 @@ mirrors, short chains, cycles and shared clusters. It does not repair media.
 - 512-byte sectors, one or two mirrored FATs, power-of-two cluster sizes
   through 64 KiB, and 65,525 to 1,048,576 data clusters. The FAT is cached
   in RAM. Mounting scans reachable directories and checks cluster ownership.
-- Regular files can have up to 63 printable ASCII characters per component.
+- Files and directories can have up to 63 printable ASCII characters per component.
   Names with spaces must be quoted in the shell. Trailing dots, trailing
   spaces and FAT-reserved characters are rejected. Long names have a short
   alias, e.g. `My first note.txt` also opens as `MYFIRS~1.TXT`. Lookup
   ignores ASCII case. The directory listing shows a single spelling.
   Invalid or unsupported long records fall back to their short name and
   cannot be removed or renamed through that alias.
-- Directories use 8.3 names so the current directory has one spelling apart
-  from case. Mixed-case short components display in uppercase. Timestamps
+- Mixed-case names such as `ReadMe.TxT` use VFAT records even when they
+  fit in 8.3. Long directory names reserve a short alias for collision
+  checks. Use the displayed name to traverse or remove such directories.
+  This keeps one path for mount and current-directory checks. Timestamps
   use the FAT epoch until an RTC is available.
 - Regular files support seek, zero-filled gaps, append, truncate, removal
   and moves within one volume without overwriting an existing file.

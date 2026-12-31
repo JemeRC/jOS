@@ -13,17 +13,19 @@ See [Kernel foundation](kernel-foundation.md) for diagnostic snapshots, driver l
 
 ## Executable formats
 
-The [shared loader](../src/kernel/exec/exec.c) snapshots up to 8 MiB from the VFS. [Header inspection](../src/include/image.h) identifies a format and CPU independently of the filename. A format-specific loader validates the complete image. The common launch path prepares the stack and passes the selected ABI to the scheduler. Renaming an ELF file to `.exe` leaves it an ELF file.
+The [shared loader](../src/kernel/exec/exec.c) snapshots up to 8 MiB from the VFS. [Header inspection](../src/include/image.h) identifies a format and CPU independently of the filename. The [compatibility registry](../src/kernel/compat/registry.c) chooses a profile for that CPU and the requested ABI. A format-specific loader validates the complete image. The common launch path prepares the stack and passes the selected ABI to the scheduler. Renaming an ELF file to `.exe` leaves it an ELF file.
 
 | Image | Launch behavior |
 | --- | --- |
 | Static ELF64 | Native jOS or explicit `linux` on the matching CPU. |
 | PE32+ console | Windows runtime on matching x86-64 or AArch64. |
 | PE32 | Identified only. No 32-bit process mode. |
-| Mach-O 64 and universal | Identified only. Darwin system calls and libraries are missing. |
+| Mach-O 64 and universal | Detection only. A complete little-endian thin command list can identify macOS or iOS. Universal images stay generic. |
+| Android DEX, APK | DEX 035 and 037–040 headers, or a ZIP with `AndroidManifest.xml` and either `classes.dex` or `resources.arsc`. No ART runtime or package manager. |
+| iOS IPA | A ZIP with `Payload/<name>.app/Info.plist`. No extraction, installation or execution. |
 | Windows Installer database | Identified by the root storage class in a compound file. MSI, MSM and PCP share this class. No installation actions run. |
 
-`file PATH` reads the first 4096 bytes and can seek to the compound file directory. A header beyond that window may be missed. Identification alone does not establish that the image can run.
+`file PATH` reads the first 4096 bytes and can seek to the compound file directory or the ZIP directory. A header beyond that window may be missed. The [package probe](../src/include/package.h) checks record bounds and matching local marker names without decompressing anything. It targets ordinary single-disk ZIP32 files with up to 4096 entries and marker paths of at most 256 bytes. An ambiguous directory stays ZIP. These are identification hints. No signature, manifest semantics or payload integrity checks are performed.
 
 ### Windows console runtime
 
@@ -67,9 +69,10 @@ The [adapter](../src/kernel/compat/linux/syscalls.c) translates an allowlist int
 | Descriptors | read, write, close, lseek, dup, pipe on x86-64 and pipe2 with zero flags on AArch64 and RV64 |
 | Process | getpid, getppid, sched_yield, exit, exit_group for single-threaded processes |
 | Paths | chdir and getcwd, including the terminating NUL in the Linux return count |
+| Existing files | `openat(AT_FDCWD, path, flags)` on all three CPUs, plus `open` on x86-64. Access modes, append and writable truncation are supported. Other directory descriptors return ENOSYS. Creation, close-on-exec and other unsupported flags return EINVAL. |
 | Memory | brk in the existing 4 MiB jOS heap window, returning the unchanged break on failure |
 
-Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB user stack. Broken pipes return EPIPE without SIGPIPE delivery. The current ABI lacks openat, mmap, TLS, signals, threads, a dynamic linker and a complete process environment. Ordinary glibc and musl programs are outside this preview. Linux kernel modules require separate driver work.
+Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB user stack. Broken pipes return EPIPE without SIGPIPE delivery. The current ABI lacks mmap, TLS, signals, threads, a dynamic linker and a complete process environment. Ordinary glibc and musl programs are outside this preview. Linux kernel modules require separate driver work.
 
 ## Reproducing the checks
 
@@ -78,4 +81,4 @@ Existing jOS limits apply, including 16 descriptors, 256-byte paths and a 32 KiB
 3. Run `make check-architectures` with the [build prerequisites](../README.md#tools-by-target). The suite checks both compiled PE images and exercises Linux, pipes and the recovery console on each guest. x86-64 and AArch64 run the Windows probe and copy an ELF binary through it. RV64 checks rejection of the x86-64 probe. A dry run only verifies the build recipe.
 4. On a matching Linux host, run the Linux probe directly, for example `./build/debug/user/x86_64/abi_probe.elf`. It should print `Linux ABI probe passed` and exit with status zero.
 
-Next, extend descriptor and path handling with openat and Linux flag conversion. Add differential tests for the same program on Linux and jOS before targeting a static C runtime.
+Next, extend path handling to directory descriptors and add differential tests against Linux before targeting a static C runtime.

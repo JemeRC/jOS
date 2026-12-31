@@ -2,7 +2,13 @@
 
 jOS is an independent, Unix-like operating system written in C and assembly. It shares one kernel across x86-64, AArch64 and RV64, with a native C library and experimental support for Linux and Windows binaries. The “j” stands for *just*, both in the sense of keeping the system simple and of making it accessible to people learning how an OS works.
 
-## Alpha VI.3.3 system preview
+## Alpha VII development
+
+This branch is a development preview. The [Alpha VII guide](docs/alpha-vii.md)
+maps the kernel directories, explains what each application profile can run
+and lists the remaining release checks. To try the new shell alongside an
+existing installation, start with `make run ROOT_IMAGE=jos-root-vii-x86_64-hard.img`.
+Choose a different image name for each CPU and floating-point profile.
 
 Start with `make run` for x86-64 BIOS, `make run-arm64` for AArch64 or
 `make run-riscv64` for RV64. See [first boot](#first-boot-in-qemu) for the
@@ -15,6 +21,8 @@ At the jOS prompt, try the following commands.
 ```sh
 df
 ps
+cat /proc/compat
+cat /proc/mounts
 cd
 pwd
 echo Hello from jOS > 'My first note.txt'
@@ -24,7 +32,7 @@ sync
 Wait for the prompt, close QEMU and run the same target again.
 `cat '/home/My first note.txt'` should print `Hello from jOS`.
 The root filesystem includes `/bin`, `/sbin`, `/etc`, `/home` and `/var`.
-Files in `/tmp` live in RAM. The kernel supplies `/dev` at boot.
+Files in `/tmp` live in RAM. The kernel supplies `/dev` and read-only [`/proc` snapshots](docs/kernel-foundation.md#inspect-a-boot) at boot.
 
 **Keep the disk when rebuilding.** The default filename is
 `jos-root-<architecture>-<USER_FP>.img`, for example `jos-root-x86_64-hard.img`.
@@ -38,7 +46,9 @@ sessions. Older home, FAT32 and scratch images stay separate.
 | `make run` | Normal boot with the persistent system disk |
 | `make DEBUG=1 run` | Boot diagnostics and demo programs in RAM, with no system disk attached |
 | `make check-host` | Host tests including jLibC, CPU profiles and the modeled storage controller |
-| `make check-system` | Normal boot, file persistence and recovery on three QEMU targets with temporary disks |
+| `make run DATA_IMAGE=build/linux.img` | Attach an extra disk read-only. See the [ext2 walkthrough](docs/storage.md#read-an-ext2-volume). |
+| `make check-ext2` | Test the read-only driver and optionally run against volumes made by `mke2fs` |
+| `make check-system` | Test normal boot, FAT32 persistence, ext2 transfers, package identification and recovery on three QEMU targets |
 | `make check` | Host checks, normal boot checks and debug serial suites on all three architectures |
 
 See the [FAT32 guide](docs/fat32.md) for disk selection, recovery and limits,
@@ -48,6 +58,11 @@ the [storage guide](docs/storage.md) for device discovery and the
 ## Application compatibility
 
 We develop common features for all three architectures and isolate CPU-specific behavior under `src/kernel/arch`. The [architecture and ABI guide](docs/architecture.md) describes the design, Linux syscall coverage and release checks.
+
+Use `cat /proc/compat` to see support on the current CPU. The `file` command
+also recognizes macOS and iOS Mach-O targets, Android DEX and selected APK
+and IPA packages. Those targets have no runtime yet. Identification uses
+the bytes inside each file and never installs a package.
 
 The example programs in this section ship with `DEBUG=1`. Use
 `make DEBUG=1 run` or the corresponding debug build for another CPU.
@@ -79,7 +94,7 @@ linux /bin/abi-probe
 linux abi-probe | cat
 ```
 
-Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors before writing its message. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
+Both commands should print `Linux ABI probe passed`. The probe checks unknown calls and bad descriptors, then opens `/bin/sh` with `openat` and closes it before writing its message. General Linux applications, dynamically linked executables and cross-CPU execution remain future work.
 
 Use `make check-abi` for host syscall tests, `make check-exec` for format and Windows runtime tests and `make check-architectures` for those tests plus the serial suite on x86-64 BIOS, AArch64 virt and RV64 virt. The latter requires the build tools and QEMU programs for all three targets listed below.
 
@@ -94,7 +109,7 @@ The kernel manages physical and virtual memory, handles interrupts, schedules ta
 For the x86-64 BIOS target on Linux, install Git, Python 3, GNU Make, Clang, LLD, `llvm-ar` or GNU `ar`, NASM, `dosfstools`, `mtools` and QEMU with `qemu-system-x86_64`. The [user build](user/Makefile) targets the same architecture as the selected kernel.
 
 ```sh
-git clone -b alpha-vi.3/system https://github.com/JemeRC/jOS.git
+git clone -b alpha-vii/foundation https://github.com/JemeRC/jOS.git
 cd jOS
 make run
 ```
@@ -130,6 +145,7 @@ export PATH=/bin
 | Inspect a file | `file PATH` reports the recognized format and CPU when available. |
 | Run programs | Names are looked up in `PATH` (initially `/bin`). A name containing `/` runs directly. Use `;` to separate commands. |
 | Redirect files | `<` reads from a file, `>` creates or truncates a file, and `>>` appends. Quote filenames that contain spaces or operators. |
+| Manage disks | `df` lists disk volumes, `mount DEVICE PATH` detects FAT32 or ext2, `sync` flushes writes and `umount PATH` detaches the volume. |
 | Inspect the system | `help`, `pid`, `ps`, `uname`, `uptime`, `free` and `clear`. |
 | Use variables | `env`, `export NAME=value` and `unset NAME`. Single quotes preserve literal text. Double quotes allow `$NAME`, `$?` (last status) and `$$` (shell PID). The shell maintains `PWD` and `OLDPWD`. |
 | Edit a command | Left, Right, Home, End, Backspace and Delete edit the line. Up and Down recall up to 16 lines. `history` lists them. Tab completes commands and paths at the end of an unquoted word. |
@@ -244,7 +260,7 @@ For the `unistd.h` wrappers, `sys_chdir(path)` returns zero on success. `sys_get
 
 ## Longer-term goals
 
-The project aims to add a persistent root filesystem, USB and networking drivers, an init system, user logins and a graphical desktop with native applications.
+Next steps include recoverable filesystem updates, user logins, USB and networking drivers, and a graphical desktop with native applications.
 
 ## License
 

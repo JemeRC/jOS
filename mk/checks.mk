@@ -73,6 +73,7 @@ check-storage:
 		$(SOURCE_DIR)/kernel/arch/x86_64/virtio_pci.c \
 		-o $(BUILD_DIR)/tests/storage
 	python3 -B tests/storage_image.py --check $(BUILD_DIR)/tests/storage
+	python3 -B tests/launcher.py
 
 check-foundation:
 	@mkdir -p $(BUILD_DIR)/tests

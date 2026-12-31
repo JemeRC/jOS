@@ -17,7 +17,7 @@ def contents(bs):
     return bytes((i*13+i//bs) & 255 for i in range(15*bs+31))
 
 
-def fixture(bs):
+def fixture(bs, extra_files=()):
     # Minimal reader fixtures, not a general formatter. Include a second
     # block group at 1 KiB and both historical directory encodings.
     raw = bytearray(SIZE)
@@ -61,8 +61,19 @@ def fixture(bs):
     note = 65 if first else 12
     inode(2, 0o40755, bs, [32])
     inode(11, 0o40755, bs, [33])
-    directory(32, [(2,b".",2),(2,b"..",2),(11,b"docs",2),(13,b"large.bin",1),
-                   (14,b"sparse",1),(15,b"link",7)])
+    files = [(2,b".",2),(2,b"..",2),(11,b"docs",2),(13,b"large.bin",1),
+             (14,b"sparse",1),(15,b"link",7)]
+    start = 68
+    for number, (name, data) in enumerate(extra_files, 16):
+        count = (len(data)+bs-1)//bs
+        if number > 24 or start+count > 96 or count > 12:
+            raise ValueError("Extra files exceed the fixture's direct blocks")
+        raw[(first+3)*bs+(number-1)//8] |= 1 << ((number-1)%8)
+        inode(number, 0o100644, len(data), list(range(start, start+count)))
+        raw[start*bs:start*bs+len(data)] = data
+        start += count
+        files.append((number, name, 1))
+    directory(32, files)
     directory(33, [(11,b".",2),(2,b"..",2),(note,b"Message.txt",1)])
     block = 34+(groups-1)*per
     inode(note, 0o100644, len(NOTE), [block])

@@ -11,18 +11,26 @@ ifeq ($(DEBUG),0)
 run-bios-64 debug-bios-64 run-efi debug-efi: ROOT_DEVICE = virtio-blk-pci,disable-legacy=on
 run-arm64 debug-arm64 run-efi-aa64 debug-efi-aa64 run-riscv64 debug-riscv64: ROOT_DEVICE = virtio-blk-device
 ROOT_FLAGS = $(if $(filter-out x86_64,$(ROOT_ARCH)),-global virtio-mmio.force-legacy=false)
-# Preserve the QEMU command and fall back to RAM recovery on an invalid image.
+# Keep paths as single shell arguments. Commas would be parsed by -drive.
+disk_quote = '$(subst ','"'"',$(1))'
 define start_vm
-	@set -- $(ROOT_FLAGS); if python3 -B tools/root_image.py "$(ROOT_IMAGE)"; then \
-		set -- "$$@" -drive "if=none,id=system,file=$(ROOT_IMAGE),format=raw" \
-			-device $(ROOT_DEVICE),drive=system; \
-	else echo "Root unavailable, starting temporary RAM system" >&2; fi; \
-	if test -n "$(DATA_IMAGE)"; then \
-		test -f "$(DATA_IMAGE)" || { echo "Missing DATA_IMAGE" >&2; exit 1; }; \
-		set -- "$$@" \
-			-drive "if=none,id=data,file=$(DATA_IMAGE),format=raw,readonly=on" \
-			-device $(ROOT_DEVICE),drive=data; \
+	@set -- $(ROOT_FLAGS); \
+	root=$(call disk_quote,$(ROOT_IMAGE)); data=$(call disk_quote,$(DATA_IMAGE)); \
+	case "$$root$$data" in *,*) echo "Image paths cannot contain commas" >&2; exit 1;; esac; \
+	if test -n "$$data"; then \
+		test -f "$$data" || { echo "Missing DATA_IMAGE" >&2; exit 1; }; \
+		if test "$$root" -ef "$$data"; then \
+			echo "DATA_IMAGE must differ from ROOT_IMAGE" >&2; exit 1; \
+		fi; \
 	fi; \
+	if python3 -B tools/root_image.py -- "$$root"; then \
+		set -- "$$@" -drive "if=none,id=system,file=$$root,format=raw" \
+			-device $(ROOT_DEVICE),drive=system; \
+		if test -n "$$data"; then \
+			set -- "$$@" -drive "if=none,id=data,file=$$data,format=raw,readonly=on" \
+				-device $(ROOT_DEVICE),drive=data; \
+		fi; \
+	else echo "Root unavailable, starting temporary RAM system without disks" >&2; fi; \
 	exec $(QEMU_CMD) "$$@"
 endef
 else

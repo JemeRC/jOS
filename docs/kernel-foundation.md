@@ -1,10 +1,24 @@
-# Alpha VI.0 kernel foundation
+# Kernel foundation
 
 ## Inspect a boot
 
 Run `cat /dev/devices` and `cat /dev/kmsg` in the user shell. Use `exit` to enter the kernel recovery shell. There, `devices` prints the registry and `dmesg [debug|info|warn|error|fatal]` selects a minimum severity. The deliberate user-mode fault test in `DEBUG=1` produces a warning.
 
-[devfs](../src/kernel/fs/devfs.c) allocates a finite read-only snapshot on each lookup. File descriptors from separate opens have independent views. A duplicated descriptor shares its offset and view. Closing the final reference releases the allocation. Reopen to see new messages. These are diagnostic files specific to jOS, with no Linux streaming or polling semantics.
+[procfs](../src/kernel/fs/procfs.c) and the diagnostic files in [devfs](../src/kernel/fs/devfs.c) use a shared [snapshot implementation](../src/kernel/fs/snapshot.c). File descriptors from separate opens have independent views. A duplicated descriptor shares its offset and view. Closing the final reference releases the allocation. Reopen to see new messages. These are diagnostic files specific to jOS, with no Linux streaming or polling semantics.
+
+| User shell command | Contents at open time |
+| --- | --- |
+| `cat /proc/cpuinfo` | CPU features and selected floating-point profile, also available at `/dev/cpuinfo` |
+| `cat /proc/meminfo` | Total and free physical memory in KiB |
+| `cat /proc/uptime` | Milliseconds since startup |
+| `cat /proc/tasks` | PID, parent PID, state, context switches and name |
+| `cat /proc/compat` | Application profiles and support on this CPU |
+| `cat /proc/mounts` | Sources and mount points, including virtual mounts. Use `df` for disk capacity. |
+
+New roots have an empty `/proc` directory. On an older root without it, the
+kernel makes the absolute path available without writing to disk. In this
+case `ls /` may omit the mount point. A pre-existing file or nonempty
+directory takes precedence and the kernel logs a warning.
 
 The [log](../src/kernel/lib/klog.c) holds the latest 64 records of up to 191 bytes each, including the newline. Each record has a monotonic timestamp in milliseconds, zero until the timer starts. Local IRQ masking serializes publication on one CPU. Debug output normally stays in the ring. `klog_set_level` changes console and serial filtering independently of the stored records. Use `klog_info("module", "count=%u", n)` for a retained event. Interactive output through `kprintf` bypasses the ring. Fatal severity alone does not stop the CPU.
 

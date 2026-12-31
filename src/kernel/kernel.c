@@ -22,7 +22,7 @@
 #include <debug/boot_tests.h>
 #endif
 
-#define JOS_VERSION "Alpha VI.3.3 preview"
+#define JOS_VERSION "Alpha VII development"
 
 #define BANNER_HI "\033[1;30m"
 #define BANNER_LO "\033[1;37m"
