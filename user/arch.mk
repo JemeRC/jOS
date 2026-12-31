@@ -14,8 +14,11 @@ FP_STAMP := .user-fp-$(USER_FP)
 	@rm -f $(@D)/.user-fp-hard $(@D)/.user-fp-soft $(@D)/.user-fp-single
 	@touch $@
 
+# Arithmetic lowered to RV64 software helpers also observes the rounding
+# mode and sets sticky flags. Speculative operations change those flags.
+FP_MATH_FLAGS := -frounding-math -ffp-contract=off
 ifneq ($(filter hard single,$(USER_FP)),)
-    COMMON += -frounding-math -ffp-contract=off
+    COMMON += $(FP_MATH_FLAGS)
     X64_FP_FLAGS  := -msse2 -mno-mmx -mno-avx -mno-avx512f -DJOS_HARD_FLOAT=1
     AA64_FP_FLAGS := -march=armv8-a+fp+simd -DJOS_HARD_FLOAT=1
     ifeq ($(USER_FP),single)
@@ -26,7 +29,7 @@ ifneq ($(filter hard single,$(USER_FP)),)
 else ifeq ($(USER_FP),soft)
     X64_FP_FLAGS  := -msoft-float -mno-sse -mno-mmx -DJOS_HARD_FLOAT=0
     AA64_FP_FLAGS := -mgeneral-regs-only -DJOS_HARD_FLOAT=0
-    RV64_FP_FLAGS := -march=rv64imac -mabi=lp64 -DJOS_HARD_FLOAT=0
+    RV64_FP_FLAGS := -march=rv64imac -mabi=lp64 -DJOS_HARD_FLOAT=0 $(FP_MATH_FLAGS)
 else
     $(error Invalid USER_FP='$(USER_FP)'. Choose 'hard', 'single' or 'soft')
 endif

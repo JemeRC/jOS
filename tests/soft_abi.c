@@ -20,6 +20,14 @@ int __unorddf2(double, double);
 
 int main(void) {
     CHECK(fegetround() == FE_TONEAREST && !fetestexcept(FE_ALL_EXCEPT));
+    CHECK(jos_sqrt32(0x40c80000) == 0x40200000 &&
+          jos_sqrt64(0x4002000000000000ULL) == 0x3ff8000000000000ULL);
+    CHECK(!fetestexcept(FE_ALL_EXCEPT));
+    CHECK(!fesetround(FE_DOWNWARD) && FLT_ROUNDS == 3);
+    CHECK(!feraiseexcept(FE_DIVBYZERO) && fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO);
+    CHECK(__adddf3(1.0, 0x1p-53) == 1.0);
+    CHECK(fetestexcept(FE_ALL_EXCEPT) == (FE_DIVBYZERO | FE_INEXACT));
+    CHECK(!fesetenv(FE_DFL_ENV) && FLT_ROUNDS == 1 && !fetestexcept(FE_ALL_EXCEPT));
     CHECK(__mulsf3(1.25f, -2.0f) == -2.5f && __divdf3(1.0, 4.0) == 0.25);
     CHECK(__extendsfdf2(2.5f) == 2.5 && __truncdfsf2(-1.5) == -1.5f);
     CHECK(__floatdidf(-3) == -3.0 && __floatdidf(INT64_MIN) == -0x1p63);

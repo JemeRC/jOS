@@ -48,10 +48,13 @@ int fp_smoke(int child) {
     if (fegetround() != FE_TONEAREST || fetestexcept(FE_ALL_EXCEPT)) return 50;
 #if JOS_HARD_FLOAT || defined(__riscv)
     if (jos_sqrtf(6.25f) != 2.5f || jos_sqrt(2.25) != 1.5) return 51;
+    if (fetestexcept(FE_ALL_EXCEPT)) return 61;
     // Exercise public math.h calls through the same freestanding archive
     // and ABI as the shell, without changing the exception state below.
-    if (sqrt(2.25) != 1.5 || hypot(3.0, 4.0) != 5.0 ||
-        round(-0.5) != -1.0 || pow(-3.0, 5.0) != -243.0) return 60;
+    if (sqrt(2.25) != 1.5 || hypot(3.0, 4.0) != 5.0) return 60;
+    if (fetestexcept(FE_ALL_EXCEPT)) return 62;
+    if (round(-0.5) != -1.0 || pow(-3.0, 5.0) != -243.0) return 60;
+    if (fetestexcept(FE_ALL_EXCEPT)) return 63;
 #else
     if (jos_sqrt32(0x40c80000) != 0x40200000 ||
         jos_sqrt64(0x4002000000000000ULL) != 0x3ff8000000000000ULL) return 51;
@@ -59,6 +62,9 @@ int fp_smoke(int child) {
     int mode = child ? FE_UPWARD : FE_DOWNWARD;
     int flag = child ? FE_INVALID : FE_DIVBYZERO;
     if (fesetround(mode) || feraiseexcept(flag)) return 52;
+    // Confirm the starting state before attributing any change to a switch.
+    if (fegetround() != mode || FLT_ROUNDS != (child ? 2 : 3) ||
+        fetestexcept(FE_ALL_EXCEPT) != flag) return 64;
     long pid = 0;
     if (!child) {
         const char* args[] = { "hello", "--fp-child", 0 };
