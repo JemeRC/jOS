@@ -20,11 +20,6 @@ DEBUG_DIR        = debug
 QEMU_SERIAL      = -chardev stdio,id=tty,signal=off -serial chardev:tty
 INCLUDE_DIR      = $(SOURCE_DIR)/include
 
-# ==============================================================================
-# GLOBAL FILE NAMES (FAT32 8.3 Format - STRICTLY 11 CHARACTERS)
-# ==============================================================================
-KRNL64_ELF_NAME = 'KRNL64  ELF'
-
 .DEFAULT_GOAL := help
 
 # ==============================================================================

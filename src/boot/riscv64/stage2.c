@@ -9,7 +9,7 @@
 // ==============================================================================
 
 #include <bootinfo.h>
-#include <elf.h>
+#include "../common/fat.h"
 
 // ==============================================================================
 // 1. ARCHITECTURE-SPECIFIC MACROS & HARDWARE MAPPINGS
@@ -21,22 +21,15 @@
 // Clears MIE bit in mstatus (disables M-mode interrupts) and halts execution.
 #define CPU_DISABLE_INTERRUPTS_AND_HALT() __asm__ __volatile__("csrci mstatus, 8; wfi")
 
-// Target file name string expected on FAT32 boot partition (8.3 padded format).
-#define KERNEL_FILE_NAME        "KRNL64  ELF"
-
 // Higher-half virtual memory layout (Sv39 canonical addresses)
 #define HHDM_OFFSET             0xFFFFFFC000000000ULL        // VPN[2] = 256..509 (direct map)
-#define KERNEL_HH_BASE          0xFFFFFFFF80000000ULL        // VPN[2] = 510..511 (kernel space)
-#define KERNEL_HH_LIMIT         0xFFFFFFFFFFFFF000ULL
 
 // Target physical memory layout boundaries (QEMU RISC-V 'virt' Platform)
 #define RAM_BASE_ADDR           0x80000000ULL                // Physical base address of RAM
 #define RAM_DEFAULT_SIZE        0x40000000ULL                // Conservative 1GB fallback if DTB is absent
 #define MMIO_LOW_BASE           0x00000000ULL                // Low MMIO window (CLINT, PLIC, UART, FW_CFG, PCI)
 #define MMIO_LOW_SIZE           0x80000000ULL                // 2GB MMIO region below RAM_BASE_ADDR
-#define STAGING_LOAD_ADDR       0x82000000ULL                // RAM staging buffer for file reads
 #define DISK_IMAGE_BASE_ADDR    0x84000000ULL                // Base address for memory-mapped disk image
-#define DISK_IMAGE_SIZE         (64ULL * 1024ULL * 1024ULL)  // 64MB disk image size (matches Makefile)
 #define RAMFB_BASE_ADDR         0x8E000000ULL                // RAM allocation for Framebuffer VRAM
 #define RAMFB_WIDTH             1024U                        // Default horizontal display resolution
 #define RAMFB_HEIGHT            768U                         // Default vertical display resolution
@@ -44,15 +37,12 @@
 
 // Dynamic bootstrap allocations carved from usable RAM (keeps .bss well below 0x80200000)
 #define PT_POOL_PAGES           128ULL                       // 512 KB page table bump allocator
-#define PT_POOL_SIZE            (PT_POOL_PAGES * 0x1000ULL)
 #define KERNEL_STACK_PAGES      16ULL                        // 64 KB initial higher-half kernel stack
 #define KERNEL_STACK_SIZE       (KERNEL_STACK_PAGES * 0x1000ULL)
 
 // Table capacities
 #define MAX_MEM_REGIONS         64                           // Maximum MemoryDescriptor entries emitted
 #define MAX_RSV_REGIONS         32                           // Maximum FDT memreserve / reserved-memory entries
-#define MAX_KERNEL_SEGS         16                           // Maximum PT_LOAD segments tracked for 4KB map
-#define MAX_DIR_CLUSTERS        1024U                        // Safety cap against cyclic FAT32 root chains
 
 // Hardware MMIO Port Definitions (QEMU virt RISC-V)
 #define FW_CFG_DATA             ((volatile UINT8*) 0x10100000ULL) // QEMU FW_CFG Data Port
@@ -112,22 +102,6 @@ typedef struct {
     char   name[56];            // Null-terminated file path string
 } __attribute__((packed)) FWCfgFile;
 
-// Standard FAT32 32-Byte Directory Entry Layout
-typedef struct {
-    char   name[11];            // 8.3 Short Filename format (padded with spaces)
-    UINT8  attr;                // File attribute bits
-    UINT8  nt_res;              // Reserved field
-    UINT8  crt_time_tenth;      // Creation timestamp (tenths of a second)
-    UINT16 crt_time;            // Creation time field
-    UINT16 crt_date;            // Creation date field
-    UINT16 lst_acc_date;        // Last access date
-    UINT16 cluster_high;        // Upper 16 bits of starting cluster index
-    UINT16 wrt_time;            // Last modification time
-    UINT16 wrt_date;            // Last modification date
-    UINT16 cluster_low;         // Lower 16 bits of starting cluster index
-    UINT32 file_size;           // File size in bytes
-} __attribute__((packed)) FAT32_DirEntry;
-
 // QEMU RAMFB Configuration Transfer Control Block (28-Byte Payload)
 typedef struct {
     UINT64 addr;                // Big-endian physical base address of Framebuffer VRAM
@@ -144,14 +118,6 @@ typedef struct {
     UINT64 end;
 } ReservedRange;
 
-// Internal ELF64 PT_LOAD Mapping Descriptor
-typedef struct {
-    UINT64 vaddr;
-    UINT64 paddr;
-    UINT64 memsz;
-} KernelSegment;
-
-
 // ==============================================================================
 // 3. GLOBAL STATE VARIABLES
 // ==============================================================================
@@ -163,9 +129,7 @@ static UINT64 mem_map_count = 0;
 static ReservedRange rsv_regions[MAX_RSV_REGIONS];
 static UINT64 rsv_count = 0;
 
-static KernelSegment kernel_segs[MAX_KERNEL_SEGS];
-static UINT64 kernel_seg_count = 0;
-
+static UINT64 g_pt_pool_pages;
 static UINT64 g_pt_pool_base = 0;
 static UINT64 g_pt_pool_used = 0;
 
@@ -177,18 +141,6 @@ static volatile RAMFBCfg ramfb_cfg __attribute__((aligned(16)));
 // 4. UTILITY & HELPER FUNCTIONS
 // ==============================================================================
 
-// Reads a 16-bit unaligned unsigned integer from memory (Little-Endian).
-static inline UINT16 read_u16(const void* ptr) {
-    const UINT8* b = (const UINT8*)ptr;
-    return (UINT16)b[0] | ((UINT16)b[1] << 8);
-}
-
-// Reads a 32-bit unaligned unsigned integer from memory (Little-Endian).
-static inline UINT32 read_u32(const void* ptr) {
-    const UINT8* b = (const UINT8*)ptr;
-    return (UINT32)b[0] | ((UINT32)b[1] << 8) | ((UINT32)b[2] << 16) | ((UINT32)b[3] << 24);
-}
-
 // Reads a 32-bit big-endian integer byte-by-byte (alignment-safe).
 static inline UINT32 read_be32(const UINT8* b) {
     return ((UINT32)b[0] << 24) | ((UINT32)b[1] << 16) | ((UINT32)b[2] << 8) | (UINT32)b[3];
@@ -197,21 +149,6 @@ static inline UINT32 read_be32(const UINT8* b) {
 // Reads a 64-bit big-endian integer byte-by-byte (alignment-safe).
 static inline UINT64 read_be64(const UINT8* b) {
     return ((UINT64)read_be32(b) << 32) | (UINT64)read_be32(b + 4);
-}
-
-// Low-level memory copy helper (equivalent to standard memcpy).
-static void* Boot_Memcpy(void* dest, const void* src, UINT64 n) {
-    volatile UINT8* d = (volatile UINT8*)dest;
-    volatile const UINT8* s = (volatile const UINT8*)src;
-    while (n--) *d++ = *s++;
-    return dest;
-}
-
-// Low-level memory initialization helper (equivalent to standard memset).
-static void* Boot_Memset(void* dest, int c, UINT64 n) {
-    volatile UINT8* d = (volatile UINT8*)dest;
-    while (n--) *d++ = (UINT8)c;
-    return dest;
 }
 
 // Compares two memory buffers (equivalent to standard memcmp).
@@ -358,18 +295,25 @@ static void ReserveRegion(UINT64 start, UINT64 end, UINT32 type) {
     if (!MarkRegion(start, end, type)) MemoryMapFailure();
 }
 
-// Finds the first 4KB-aligned usable RAM region of size bytes and marks it MEM_BOOTLOADER.
-static UINT64 AllocUsableBlock(UINT64 size) {
+// Finds the first 4KB-aligned usable RAM region large enough, preferring the link address.
+static UINT64 AllocUsableBlock(UINT64 size, UINT32 type, UINT64 preferred) {
     if (!size || size > ~0xFFFULL) MemoryMapFailure();
     UINT64 aligned_size = (size + 0xFFFULL) & ~0xFFFULL;
+    UINT64 base = 0;
     for (UINT64 i = 0; i < mem_map_count; i++) {
         if (mem_map[i].Type != MEM_USABLE) continue;
         UINT64 avail = mem_map[i].NumberOfPages * 0x1000ULL;
-        if (avail >= aligned_size) {
-            UINT64 base = mem_map[i].PhysicalStart;
-            ReserveRegion(base, base + aligned_size, MEM_BOOTLOADER);
-            return base;
+        UINT64 start = mem_map[i].PhysicalStart;
+        if (avail < aligned_size) continue;
+        if (preferred >= start && preferred - start <= avail - aligned_size) {
+            base = preferred;
+            break;
         }
+        if (!base) base = start;
+    }
+    if (base) {
+        ReserveRegion(base, base + aligned_size, type);
+        return base;
     }
     while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
 }
@@ -575,7 +519,7 @@ static int ParseDTB(UINT64 dtb_addr, UINT64* out_dtb_size) {
 
 
 // ==============================================================================
-// 6. HARDWARE DRIVERS & FAT32 HELPERS
+// 6. HARDWARE DRIVERS & BOOT DISK
 // ==============================================================================
 
 // Configures QEMU Linear RAMFB display device via FW_CFG DMA interface.
@@ -647,39 +591,12 @@ static int SetupRAMFB(UINT64 base_addr, UINT32 width, UINT32 height) {
     return 1;
 }
 
-// Reads raw LBA disk sectors from memory-mapped block storage device into RAM.
-static void Disk_ReadSectors(UINT32 lba, UINT32 count, void* buffer) {
-    UINT64 max_sectors = DISK_IMAGE_SIZE / 512ULL;
-    if ((UINT64)lba >= max_sectors || (UINT64)count > (max_sectors - (UINT64)lba)) {
-        while (1) CPU_HALT();
-    }
-    UINT8* raw_disk = (UINT8*)DISK_IMAGE_BASE_ADDR;
-    Boot_Memcpy(buffer, raw_disk + ((UINT64)lba * 512ULL), (UINT64)count * 512ULL);
+// QEMU places the boot disk in RAM, outside the bootloader and RAMFB.
+static int ReadDisk(void *disk, UINT32 lba, UINT32 count, void *buffer) {
+    if (lba >= DISK_IMAGE_SIZE / 512 || count > DISK_IMAGE_SIZE / 512 - lba) return 0;
+    boot_copy(buffer, (const UINT8 *)disk + lba * 512, count * 512);
+    return 1;
 }
-
-// Looks up the next cluster in the FAT32 table using a 1-sector cache.
-// Returns 0 on invalid cluster, bad cluster, out-of-range index, or End-Of-Chain.
-static UINT32 FAT32_NextCluster(UINT32 cluster, UINT32 fat_start_lba, UINT32 sectors_per_fat) {
-    static UINT8 fat_buf[512] __attribute__((aligned(8)));
-    static UINT32 cached_lba = 0xFFFFFFFFU;
-
-    UINT64 fat_offset = (UINT64)cluster * 4ULL;
-    UINT32 fat_sector = (UINT32)(fat_offset / 512ULL);
-    UINT32 ent_offset = (UINT32)(fat_offset % 512ULL);
-
-    if (fat_sector >= sectors_per_fat) return 0;
-
-    UINT32 target_lba = fat_start_lba + fat_sector;
-    if (cached_lba != target_lba) {
-        Disk_ReadSectors(target_lba, 1, fat_buf);
-        cached_lba = target_lba;
-    }
-
-    UINT32 next = read_u32(&fat_buf[ent_offset]) & 0x0FFFFFFFU;
-    if (next < 2U || next >= 0x0FFFFFF7U) return 0;
-    return next;
-}
-
 
 // ==============================================================================
 // 7. RISC-V SV39 PAGING & M-MODE TO S-MODE HIGHER-HALF HANDOFF
@@ -695,12 +612,12 @@ static inline UINT64 PteToPhys(UINT64 pte) {
 
 // Allocates a zero-initialized 4 KB page from the bootstrap page table pool.
 static UINT64 AllocPageTable(void) {
-    if (g_pt_pool_used >= PT_POOL_PAGES) {
+    if (g_pt_pool_used >= g_pt_pool_pages) {
         while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
     }
     UINT64 page = g_pt_pool_base + (g_pt_pool_used * 0x1000ULL);
     g_pt_pool_used++;
-    Boot_Memset((void*)page, 0, 0x1000ULL);
+    boot_zero((void*)page, 0x1000ULL);
     return page;
 }
 
@@ -831,7 +748,7 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
     // STEP 1: LOW-LEVEL CPU INITIALIZATION & DTB PARSING
     // ==========================================================================
 
-    // Parse DTB before touching staging RAM so a caller-supplied FDT cannot be clobbered
+    // Discover RAM and firmware reservations before placing the kernel.
     UINT64 dtb_size  = 0;
     int    dtb_valid = ParseDTB(dtb_addr, &dtb_size);
 
@@ -840,217 +757,24 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
     }
 
     // ==========================================================================
-    // STEP 2: FAT32 CLUSTER CHAIN TRAVERSAL & KERNEL LOADING
+    // STEP 2: READ METADATA BEFORE CHOOSING A PHYSICAL DESTINATION
     // ==========================================================================
-    static UINT8 sector_buf[512] __attribute__((aligned(16)));
-    UINT32 partition_lba_offset = 0;
-
-    // Read Master Boot Record (MBR / LBA 0) to evaluate partition table
-    Disk_ReadSectors(0, 1, sector_buf);
-    UINT16 bytes_per_sector = read_u16(&sector_buf[11]);
-
-    // Handle standard partition table offset if sector 0 is MBR rather than VBR
-    if (bytes_per_sector != 512) {
-        partition_lba_offset = read_u32(&sector_buf[0x1C6]);
-        Disk_ReadSectors(partition_lba_offset, 1, sector_buf);
-        bytes_per_sector = read_u16(&sector_buf[11]);
-        if (bytes_per_sector != 512) {
-            while (1) CPU_HALT();
-        }
+    BootFat volume;
+    BootReader file;
+    BootPlan plan;
+    if (!fat_open(&volume, ReadDisk, (void *)DISK_IMAGE_BASE_ADDR, DISK_IMAGE_SIZE / 512, &file) ||
+        !boot_plan(&file, EM_RISCV, &plan)) {
+        while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
     }
+    UINT64 entry_point = plan.header.e_entry;
+    UINT64 kernel_size = plan.end - plan.base;
 
-    // Extract and validate Volume Boot Record (BPB) parameters
-    UINT16 reserved_sectors    = read_u16(&sector_buf[14]);
-    UINT8  fat_count           = sector_buf[16];
-    UINT32 sectors_per_fat_32  = read_u32(&sector_buf[36]);
-    UINT32 root_cluster        = read_u32(&sector_buf[44]) & 0x0FFFFFFFU;
-    UINT8  sectors_per_cluster = sector_buf[13];
-
-    if (sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) != 0 ||
-        sectors_per_cluster > 128 || fat_count == 0 || sectors_per_fat_32 == 0 || root_cluster < 2) {
-        while (1) CPU_HALT();
-    }
-
-    UINT32 fat_start_lba  = partition_lba_offset + reserved_sectors;
-    UINT32 data_start_lba = fat_start_lba + (fat_count * sectors_per_fat_32);
-    UINT32 max_entries    = (UINT32)sectors_per_cluster * 16U;
-    UINT32 cluster_bytes  = (UINT32)sectors_per_cluster * 512U;
-
-    // Follow FAT32 root directory cluster chain to locate KRNL64.ELF
-    UINT32 dir_cluster      = root_cluster;
-    UINT32 kernel_cluster   = 0;
-    UINT32 kernel_file_size = 0;
-
-    for (UINT32 hop = 0; hop < MAX_DIR_CLUSTERS && dir_cluster >= 2; hop++) {
-        if ((dir_cluster - 2U) > ((0xFFFFFFFFU - data_start_lba) / sectors_per_cluster)) {
-            while (1) CPU_HALT();
-        }
-        UINT32 dir_lba = data_start_lba + ((dir_cluster - 2U) * sectors_per_cluster);
-        Disk_ReadSectors(dir_lba, sectors_per_cluster, (void*)STAGING_LOAD_ADDR);
-
-        FAT32_DirEntry* entry = (FAT32_DirEntry*)STAGING_LOAD_ADDR;
-        int end_of_dir = 0;
-
-        for (UINT32 i = 0; i < max_entries; i++) {
-            UINT8 first = (UINT8)entry[i].name[0];
-            if (first == 0x00) { end_of_dir = 1; break; }  // End of directory
-            if (first == 0xE5) continue;                    // Deleted entry
-            if (entry[i].attr == 0x0F) continue;            // Long File Name (LFN) entry
-            if ((entry[i].attr & 0x18) != 0) continue;      // Skip volume labels and subdirectories
-
-            if (Boot_Memcmp(entry[i].name, KERNEL_FILE_NAME, 11) == 0) {
-                kernel_cluster = (((UINT32)read_u16(&entry[i].cluster_high) << 16) |
-                                  read_u16(&entry[i].cluster_low)) & 0x0FFFFFFFU;
-                kernel_file_size = read_u32(&entry[i].file_size);
-                break;
-            }
-        }
-
-        if (kernel_cluster != 0 || end_of_dir) break;
-        dir_cluster = FAT32_NextCluster(dir_cluster, fat_start_lba, sectors_per_fat_32);
-    }
-
-    if (kernel_cluster < 2 || kernel_file_size == 0) {
-        while (1) CPU_HALT();
-    }
-
-    // Ensure the raw ELF file fits inside the staging window before the disk image
-    if ((UINT64)kernel_file_size > (DISK_IMAGE_BASE_ADDR - STAGING_LOAD_ADDR)) {
-        while (1) CPU_HALT();
-    }
-
-    // Follow FAT32 cluster chain to stream the entire kernel ELF into staging RAM
-    UINT32 curr_cluster = kernel_cluster;
-    UINT32 remaining    = kernel_file_size;
-    UINT8* stage_ptr    = (UINT8*)STAGING_LOAD_ADDR;
-
-    while (remaining > 0) {
-        if (curr_cluster < 2 ||
-            (curr_cluster - 2U) > ((0xFFFFFFFFU - data_start_lba) / sectors_per_cluster)) {
-            while (1) CPU_HALT();
-        }
-
-        UINT32 cluster_lba = data_start_lba + ((curr_cluster - 2U) * sectors_per_cluster);
-        UINT32 to_read     = (remaining + 511U) / 512U;
-        if (to_read > sectors_per_cluster) to_read = sectors_per_cluster;
-
-        Disk_ReadSectors(cluster_lba, to_read, stage_ptr);
-
-        if (remaining <= cluster_bytes) break;
-        remaining -= cluster_bytes;
-        stage_ptr += cluster_bytes;
-
-        curr_cluster = FAT32_NextCluster(curr_cluster, fat_start_lba, sectors_per_fat_32);
-    }
-
-    // ==========================================================================
-    // STEP 3: PARSE ELF64 & RELOCATE HIGHER-HALF PROGRAM SEGMENTS
-    // ==========================================================================
-    if (kernel_file_size < sizeof(Elf64_Ehdr)) {
-        while (1) CPU_HALT();
-    }
-
-    Elf64_Ehdr* elf_hdr = (Elf64_Ehdr*)STAGING_LOAD_ADDR;
-
-    // Validate ELF64 magic, class, endianness, version, type, and target architecture
-    if (elf_hdr->e_ident[EI_MAG0] != ELFMAG0 || elf_hdr->e_ident[EI_MAG1] != ELFMAG1 ||
-        elf_hdr->e_ident[EI_MAG2] != ELFMAG2 || elf_hdr->e_ident[EI_MAG3] != ELFMAG3 ||
-        elf_hdr->e_ident[EI_CLASS] != ELFCLASS64 ||
-        elf_hdr->e_ident[EI_DATA] != ELFDATA2LSB ||
-        elf_hdr->e_ident[EI_VERSION] != EV_CURRENT ||
-        elf_hdr->e_type != ET_EXEC ||
-        elf_hdr->e_machine != EM_RISCV) {
-        while (1) CPU_HALT();
-    }
-
-    if (elf_hdr->e_phnum == 0 || elf_hdr->e_phentsize < sizeof(Elf64_Phdr) ||
-        elf_hdr->e_phoff > kernel_file_size ||
-        ((UINT64)elf_hdr->e_phnum * elf_hdr->e_phentsize) > (kernel_file_size - elf_hdr->e_phoff)) {
-        while (1) CPU_HALT();
-    }
-
-    UINT64 entry_point      = elf_hdr->e_entry;
-    UINT64 kernel_virt_base = ~0ULL;
-    UINT64 kernel_virt_end  = 0;
-    UINT64 kernel_start     = ~0ULL;
-    UINT64 kernel_end       = 0;
-
-    for (UINT16 i = 0; i < elf_hdr->e_phnum; i++) {
-        Elf64_Phdr* phdr = (Elf64_Phdr*)(
-            STAGING_LOAD_ADDR + elf_hdr->e_phoff + ((UINT64)i * elf_hdr->e_phentsize));
-
-        if (phdr->p_type != PT_LOAD || phdr->p_memsz == 0) continue;
-
-        if (kernel_seg_count >= MAX_KERNEL_SEGS ||
-            phdr->p_filesz > phdr->p_memsz ||
-            phdr->p_offset > kernel_file_size ||
-            phdr->p_filesz > (kernel_file_size - phdr->p_offset)) {
-            while (1) CPU_HALT();
-        }
-
-        // Require higher-half virtual linking matching the universal boot protocol
-        if (phdr->p_vaddr < KERNEL_HH_BASE ||
-            phdr->p_memsz > (KERNEL_HH_LIMIT - phdr->p_vaddr)) {
-            while (1) CPU_HALT();
-        }
-
-        UINT64 dest = phdr->p_paddr ? phdr->p_paddr : phdr->p_vaddr;
-
-        // Translate higher-half virtual addresses to physical QEMU virt RAM (0x80000000 base)
-        if (dest >= KERNEL_HH_BASE) {
-            dest = (dest - KERNEL_HH_BASE) + RAM_BASE_ADDR;
-        } else if (dest >= HHDM_OFFSET) {
-            dest = (dest - HHDM_OFFSET) + RAM_BASE_ADDR;
-        }
-
-        // Ensure virtual and physical page offsets match for exact 4 KB mapping
-        if ((phdr->p_vaddr & 0xFFFULL) != (dest & 0xFFFULL) ||
-            phdr->p_memsz > (~0ULL - dest)) {
-            while (1) CPU_HALT();
-        }
-
-        // Prevent overwriting the staging buffer while reading segments from it
-        if (dest < DISK_IMAGE_BASE_ADDR && (dest + phdr->p_memsz) > STAGING_LOAD_ADDR) {
-            while (1) CPU_HALT();
-        }
-
-        Boot_Memcpy((void*)dest, (void*)(STAGING_LOAD_ADDR + phdr->p_offset), phdr->p_filesz);
-
-        if (phdr->p_memsz > phdr->p_filesz) {
-            Boot_Memset((void*)(dest + phdr->p_filesz), 0, phdr->p_memsz - phdr->p_filesz);
-        }
-
-        FlushInstructionCache((void*)dest, phdr->p_memsz);
-
-        kernel_segs[kernel_seg_count].vaddr = phdr->p_vaddr;
-        kernel_segs[kernel_seg_count].paddr = dest;
-        kernel_segs[kernel_seg_count].memsz = phdr->p_memsz;
-        kernel_seg_count++;
-
-        UINT64 v_start = phdr->p_vaddr & ~0xFFFULL;
-        UINT64 v_end   = (phdr->p_vaddr + phdr->p_memsz + 0xFFFULL) & ~0xFFFULL;
-        if (v_start < kernel_virt_base) kernel_virt_base = v_start;
-        if (v_end > kernel_virt_end)    kernel_virt_end  = v_end;
-
-        UINT64 p_start = dest & ~0xFFFULL;
-        UINT64 p_end   = (dest + phdr->p_memsz + 0xFFFULL) & ~0xFFFULL;
-        if (p_start < kernel_start) kernel_start = p_start;
-        if (p_end > kernel_end)     kernel_end   = p_end;
-    }
-
-    if (kernel_seg_count == 0 || entry_point < kernel_virt_base || entry_point >= kernel_virt_end) {
-        while (1) CPU_HALT();
-    }
-
-    // ==========================================================================
-    // STEP 4: HARDWARE SETUP, FINAL MEMORY MAP & BOOTINFO POPULATION
-    // ==========================================================================
+    // STEP 3: EXCLUDE ALL LIVE MEMORY BEFORE WRITING ANY PT_LOAD BYTES
     int ramfb_ready = SetupRAMFB(RAMFB_BASE_ADDR, RAMFB_WIDTH, RAMFB_HEIGHT);
 
-    // Reserve bootloader, kernel, disk image, RAMFB, DTB, and FDT reserved ranges
+    // Reserve bootloader, disk image, RAMFB, DTB, and FDT reserved ranges
     UINT64 bootloader_end = ((UINT64)(unsigned long long)_end + 0xFFFULL) & ~0xFFFULL;
     ReserveRegion(RAM_BASE_ADDR, bootloader_end, MEM_BOOTLOADER);
-    ReserveRegion(kernel_start, kernel_end, MEM_KERNEL);
     ReserveRegion(DISK_IMAGE_BASE_ADDR, DISK_IMAGE_BASE_ADDR + DISK_IMAGE_SIZE, MEM_RESERVED);
 
     if (ramfb_ready) {
@@ -1063,16 +787,27 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
         ReserveRegion(rsv_regions[i].start, rsv_regions[i].end, MEM_RESERVED);
     }
 
-    // Carve page table pool + higher-half kernel stack from free usable RAM
-    UINT64 bootstrap_base = AllocUsableBlock(PT_POOL_SIZE + KERNEL_STACK_SIZE);
+    UINT64 kernel_start = AllocUsableBlock(kernel_size, MEM_KERNEL,
+                                           RAM_BASE_ADDR + (plan.base - BOOT_KERNEL_BASE));
+    UINT64 kernel_end = kernel_start + kernel_size;
+    if (!boot_load(&file, &plan, (void *)kernel_start, kernel_size)) {
+        while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
+    }
+    FlushInstructionCache((void *)kernel_start, kernel_size);
+
+    // STEP 4: ALLOCATE PAGE TABLES, STACK AND POPULATE BOOTINFO
+    // One additional leaf table for each 2 MiB covered by the kernel.
+    g_pt_pool_pages = PT_POOL_PAGES + ((plan.end - 1) >> 21) - (plan.base >> 21) + 1;
+    UINT64 pool_size = g_pt_pool_pages * 4096;
+    UINT64 bootstrap_base = AllocUsableBlock(pool_size + KERNEL_STACK_SIZE, MEM_BOOTLOADER, 0);
     g_pt_pool_base        = bootstrap_base;
     g_pt_pool_used        = 0;
-    UINT64 stack_base     = bootstrap_base + PT_POOL_SIZE;
-    Boot_Memset((void*)stack_base, 0, KERNEL_STACK_SIZE);
+    UINT64 stack_base     = bootstrap_base + pool_size;
+    boot_zero((void*)stack_base, KERNEL_STACK_SIZE);
 
     SortAndCoalesceMemoryMap();
 
-    Boot_Memset(&boot_info, 0, sizeof(BootInfo));
+    boot_zero(&boot_info, sizeof(BootInfo));
     boot_info.Version            = JOS_BOOT_VERSION;
     boot_info.Magic              = JOS_BOOT_MAGIC;
     boot_info.DtbAddress         = dtb_valid ? dtb_addr : 0;
@@ -1117,20 +852,15 @@ void stage2_main(UINT64 hart_id, UINT64 dtb_addr) {
                      RV64_PTE_R | RV64_PTE_W | RV64_PTE_X);
     MapRange2MB_RV64(root_pt, kernel_start, kernel_end - kernel_start,
                      RV64_PTE_R | RV64_PTE_W | RV64_PTE_X);
-    MapRange2MB_RV64(root_pt, bootstrap_base, PT_POOL_SIZE + KERNEL_STACK_SIZE,
+    MapRange2MB_RV64(root_pt, bootstrap_base, pool_size + KERNEL_STACK_SIZE,
                      RV64_PTE_R | RV64_PTE_W | RV64_PTE_X);
     if (dtb_valid && dtb_size > 0) {
         MapRange2MB_RV64(root_pt, dtb_addr, dtb_size, RV64_PTE_R | RV64_PTE_W);
     }
 
-    // 4. Map every higher-half PT_LOAD segment at 4 KB granularity (VPN[2] = 510..511)
-    for (UINT64 i = 0; i < kernel_seg_count; i++) {
-        UINT64 v_start = kernel_segs[i].vaddr & ~0xFFFULL;
-        UINT64 v_end   = (kernel_segs[i].vaddr + kernel_segs[i].memsz + 0xFFFULL) & ~0xFFFULL;
-        UINT64 p_start = kernel_segs[i].paddr & ~0xFFFULL;
-        for (UINT64 off = 0; off < (v_end - v_start); off += 0x1000ULL) {
-            Map4KB_RV64(root_pt, v_start + off, p_start + off);
-        }
+    // The entire span, including zero-filled padding, belongs to the kernel.
+    for (UINT64 off = 0; off < kernel_size; off += 4096) {
+        Map4KB_RV64(root_pt, plan.base + off, kernel_start + off);
     }
 
     __asm__ __volatile__("fence rw, rw" ::: "memory");
