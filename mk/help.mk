@@ -24,6 +24,8 @@ help:
 	@echo "Checking / Testing Targets:"
 	@echo "  make check               - Run host checks and release + debug QEMU suites"
 	@echo "  make check-host          - Run checks without QEMU"
+	@echo "  make check-boot          - Test ELF64 placement and fragmented FAT32 boot files on the host"
+	@echo "  make check-boot-qemu     - Boot oversized images on VirtIO BIOS and both virt boards"
 	@echo "  make check-system        - Test normal boot, persistence and recovery on three architectures"
 	@echo "  make check-uefi          - Install with OVMF and AAVMF, reboot via BIOS and Arm virt"
 	@echo "  make check-storage       - Test the block driver, split ring and partitions on the host"
