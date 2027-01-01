@@ -30,15 +30,25 @@ def large_kernel(source, output, relocate):
     code_bytes = bytes(buf[old:old + size])
     buf[old:old + size] = bytes(size)
     struct.pack_into("<Q", buf, code + 8, old + gap)
-    if relocate:
-        # Force the virt loaders to find another RAM range beyond the boot disk.
-        last = loads[-1] + 40
-        memsz = struct.unpack_from("<Q", buf, last)[0]
-        struct.pack_into("<Q", buf, last, memsz + 66 * MIB)
+    # Put more than 7 MiB of real file-backed data in the last load.
+    # On virt, extend BSS across both the disk and the preferred RAMFB address.
+    last = loads[-1]
+    if last == code:
+        raise ValueError("Expected separate jOS text and data segments")
+    data, _, _, filesz, memsz, align = struct.unpack_from("<6Q", buf, last + 8)
+    align = max(align, 1)
+    target = old + gap + size
+    target += (data - target) % align
+    struct.pack_into("<Q", buf, last + 8, target)
+    struct.pack_into("<QQ", buf, last + 32, filesz + 7 * MIB,
+                     memsz + (100 if relocate else 7) * MIB)
     with output.open("wb") as f:
         f.write(buf)
         f.seek(old + gap)
         f.write(code_bytes)
+        f.seek(target)
+        f.write(buf[data:data + filesz])
+        f.truncate(target + filesz + 7 * MIB)
 
 
 def large_stage(build, work):

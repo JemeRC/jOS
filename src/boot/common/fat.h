@@ -10,12 +10,13 @@ typedef struct {
 } BootRun;
 
 #define BOOT_RUN_CACHE 32
+#define BOOT_FAT_SECTORS 8
 typedef struct {
     BootSectors read;
     void *ctx;
     UINT32 fat, data, spc, last, bytes;
-    UINT32 fat_lba, buf_lba;
-    UINT8 table[512] __attribute__((aligned(8)));
+    UINT32 fat_length, fat_lba, fat_count, buf_lba;
+    UINT8 table[512 * BOOT_FAT_SECTORS] __attribute__((aligned(8)));
     UINT8 buf[512] __attribute__((aligned(8)));
     BootRun runs[BOOT_RUN_CACHE];
     UINT32 used, cursor, index;
@@ -35,12 +36,16 @@ static int fat_valid(BootFat *v, UINT32 cluster) {
 
 static UINT32 fat_next(BootFat *v, UINT32 cluster) {
     UINT32 lba = v->fat + cluster / 128;
-    if (v->fat_lba != lba) {
-        v->fat_lba = ~0U;
-        if (!v->read(v->ctx, lba, 1, v->table)) return 0;
+    if (lba < v->fat_lba || lba - v->fat_lba >= v->fat_count) {
+        // Batch sequential chain lookups without crossing into the next FAT.
+        UINT32 count = v->fat_length - cluster / 128;
+        if (count > BOOT_FAT_SECTORS) count = BOOT_FAT_SECTORS;
+        v->fat_count = 0;
+        if (!v->read(v->ctx, lba, count, v->table)) return 0;
         v->fat_lba = lba;
+        v->fat_count = count;
     }
-    return fat32(v->table + 4 * (cluster % 128)) & 0x0FFFFFFF;
+    return fat32(v->table + (lba - v->fat_lba) * 512 + 4 * (cluster % 128)) & 0x0FFFFFFF;
 }
 
 // Validate the exact chain length, including EOC, to reject loops and short
@@ -184,6 +189,8 @@ static int fat_open(BootFat *v, BootSectors read, void *ctx, UINT32 sectors, Boo
     UINT32 data = reserved + copies * length;
     v->last = 1 + (total - data) / v->spc;
     if (v->last >= 0x0FFFFFF0 || v->last / 128 >= length) return 0;
+    v->fat_length = length;
+    v->fat_count = 0;
     v->fat = start + reserved + active * length;
     v->data = start + data;
     if (!fat_find(v, fat32(b + 44))) return 0;

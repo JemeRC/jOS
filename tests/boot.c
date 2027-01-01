@@ -3,7 +3,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../src/boot/common/fat.h"
+#include "../src/boot/common/virt.h"
+
+static void test_placement(void) {
+    MemoryDescriptor map[] = {
+        {0x00101000, 512, MEM_USABLE, 0},
+        {0x00400000, 512, MEM_RESERVED, 0},
+        {0x00600000, 2048, MEM_USABLE, 0},
+        {~4095ULL, 2, MEM_USABLE, 0}
+    };
+    assert(boot_find_space(map, 4, 4096, 4096, 0x00601000) == 0x00601000);
+    assert(boot_find_space(map, 4, 4096, 4096, 0x00400000) == 0x00101000);
+    assert(boot_find_space(map, 4, 0x200000, 0x200000, 0) == 0x00600000);
+    assert(!boot_find_space(map, 4, 0x800001, 4096, 0));
+    assert(!boot_find_space(map + 3, 1, 4096, 4096, 0));
+
+    UINT8 data[1024] = {0}, out[512];
+    BootRamDisk disk = {data, 2};
+    data[512] = 123;
+    assert(boot_ram_read(&disk, 1, 1, out) && out[0] == 123);
+    assert(!boot_ram_read(&disk, 1, 2, out));
+    assert(!boot_ram_read(&disk, ~0U, 1, out));
+}
 
 typedef struct {
     UINT8 *data;
@@ -170,9 +191,52 @@ static void measure(const char *path) {
     free(m.data);
 }
 
+// Model stage 2's 127-sector EDD requests on the real BIOS image. LBA 0
+// is already resident. Count root and FAT reads as well as payload reads.
+typedef struct {
+    FILE *disk;
+    UINT32 calls, sectors;
+} BiosDisk;
+
+static int disk_read(void *ctx, UINT32 lba, UINT32 count, void *dst) {
+    BiosDisk *disk = ctx;
+    if (lba) {
+        disk->calls += (count + 126) / 127;
+        disk->sectors += count;
+    }
+    return !fseek(disk->disk, (long)lba * 512, SEEK_SET) &&
+           fread(dst, 512, count, disk->disk) == count;
+}
+
+static void measure_bios(const char *path) {
+    BiosDisk disk = {fopen(path, "rb"), 0, 0};
+    assert(disk.disk && !fseek(disk.disk, 0, SEEK_END));
+    long len = ftell(disk.disk);
+    assert(len > 0 && len % 512 == 0);
+    BootFat fat;
+    BootReader file;
+    BootPlan plan;
+    assert(fat_open(&fat, disk_read, &disk, (UINT32)(len / 512), &file));
+    assert(boot_plan(&file, EM_X86_64, &plan));
+    UINT32 size = (UINT32)(plan.end - plan.base);
+    UINT8 *dst = malloc(size);
+    assert(dst && boot_load(&file, &plan, dst, size));
+    printf("BIOS stage 2 model used %u EDD reads for %u sectors, whole ELF alone is %llu sectors\n",
+           disk.calls, disk.sectors, (file.size + 511) / 512);
+    free(dst);
+    fclose(disk.disk);
+}
+
 int main(int argc, char **argv) {
+    test_placement();
     test_elf();
     test_fat();
-    for (int i = 1; i < argc; ++i) measure(argv[i]);
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--bios")) {
+            ++i;
+            assert(i < argc);
+            measure_bios(argv[i]);
+        } else measure(argv[i]);
+    }
     puts("Boot ELF and FAT32 tests passed");
 }

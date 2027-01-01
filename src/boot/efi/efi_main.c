@@ -297,49 +297,7 @@ static void SwitchToHigherHalfX64(UINT64 Pml4Phys, UINT64 StackTopVirt,
 #define AA64_DESC_UXN       (1ULL << 54)    // Unprivileged Execute Never
 #define AA64_ADDR_MASK      0x0000FFFFFFFFF000ULL
 
-// Synchronizes Data Cache (D-Cache) and Instruction Cache (I-Cache) to PoU.
-static void FlushInstructionCache(void* Address, UINTN Length) {
-    if (Length == 0) return;
-    UINTN ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINTN d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINTN i_stride = 4ULL << (ctr_el0 & 0xF);
-
-    UINTN start = (UINTN)Address;
-    UINTN end = start + Length;
-
-    // 1. Clean Data Cache by Virtual Address to Point of Unification (PoU)
-    UINTN addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish" : : : "memory");
-
-    // 2. Invalidate Instruction Cache by Virtual Address to Point of Unification (PoU)
-    addr = start & ~(i_stride - 1);
-    for (; addr < end; addr += i_stride) {
-        __asm__ __volatile__("ic ivau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish\n\tisb" : : : "memory");
-}
-
-// Cleans Data Cache by Virtual Address to Point of Coherency (PoC) so hardware
-// table walks and post-MMU-reset reads observe freshly written data in RAM.
-static void CleanDataCacheToPoC(void* Address, UINTN Length) {
-    if (Length == 0) return;
-    UINTN ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINTN d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINTN start = (UINTN)Address;
-    UINTN end = start + Length;
-    UINTN addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvac, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb sy" : : : "memory");
-}
+#include "../arm64/cache.h"
 
 // Maps a 2 MB block into both TTBR0_EL1 (Identity) and TTBR1_EL1 (HHDM),
 // sharing L2 tables between both translation regimes.
@@ -577,9 +535,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
     KernelFile->Close(KernelFile);
     RootDir->Close(RootDir);
-#if defined(__aarch64__) || defined(_M_ARM64)
-    FlushInstructionCache((void *)KernelPhysBase, KernelPages * 4096);
-#endif
     EFI_PHYSICAL_ADDRESS KernelPhysEnd = KernelPhysBase + KernelPages * 4096;
     EFI_Print(SystemTable, L"[OK] Kernel relocated for higher-half mapping.\r\n");
 
@@ -872,7 +827,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         }
 
         // Flush newly written data structures and page tables to PoC before toggling MMU.
-        CleanDataCacheToPoC((void*)gPageTablePoolBase, PAGE_TABLE_POOL_PAGES * 0x1000ULL);
+        CleanDataCacheToPoC((void*)gPageTablePoolBase, gPageTablePoolUsed * 4096);
+        CleanDataCacheToPoC((void*)KernelStackBase, KERNEL_STACK_PAGES * 4096);
         CleanDataCacheToPoC((void*)KernelPhysBase, KernelPages * 0x1000ULL);
         CleanDataCacheToPoC((void*)boot_info, sizeof(BootInfo));
         CleanDataCacheToPoC((void*)UniversalMap, EntryCount * sizeof(MemoryDescriptor));

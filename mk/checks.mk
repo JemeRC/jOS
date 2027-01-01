@@ -132,7 +132,7 @@ check-uefi: check-efi check-efi-aa64 efi efi-aa64 bios-64 arm64
 	python3 -B tests/boot_smoke.py $(BUILD_DIR) aarch64 $(UEFI_AA64_VM)
 
 check-boot-qemu: check-boot bios-64 arm64 riscv64
-	$(BUILD_DIR)/tests/boot $(BUILD_DIR)/KRNL64.ELF $(BUILD_DIR)/KRNL64_AA64.ELF $(BUILD_DIR)/KRNL64_RISCV64.ELF
+	$(BUILD_DIR)/tests/boot $(BUILD_DIR)/KRNL64.ELF $(BUILD_DIR)/KRNL64_AA64.ELF $(BUILD_DIR)/KRNL64_RISCV64.ELF --bios $(BUILD_DIR)/disk_bios_64.img
 	python3 -B tests/boot_smoke.py $(BUILD_DIR) x86_64
 	python3 -B tests/boot_smoke.py $(BUILD_DIR) aarch64
 	python3 -B tests/boot_smoke.py $(BUILD_DIR) riscv64

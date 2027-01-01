@@ -9,7 +9,8 @@
 // ==============================================================================
 
 #include <bootinfo.h>
-#include "../common/fat.h"
+#include "cache.h"
+#include "../common/virt.h"
 
 // ==============================================================================
 // 1. ARCHITECTURE-SPECIFIC MACROS & HARDWARE MAPPINGS
@@ -30,13 +31,13 @@
 #define MMIO_LOW_BASE           0x00000000ULL                // Low MMIO window (GIC, UART, FW_CFG, PCI)
 #define MMIO_LOW_SIZE           0x40000000ULL                // 1GB MMIO region below RAM_BASE_ADDR
 #define DISK_IMAGE_BASE_ADDR    0x44000000ULL                // Base address for memory-mapped disk image
-#define RAMFB_BASE_ADDR         0x4E000000ULL                // RAM allocation for Framebuffer VRAM
+#define RAMFB_PREFERRED         0x4E000000ULL                // Preferred framebuffer base
 #define RAMFB_WIDTH             1024U                        // Default horizontal display resolution
 #define RAMFB_HEIGHT            768U                         // Default vertical display resolution
 #define RAMFB_SIZE              ((UINT64)RAMFB_WIDTH * RAMFB_HEIGHT * 4ULL)
 #define RAMFB_RESERVED_SIZE     ((RAMFB_SIZE + 0x1FFFFFULL) & ~0x1FFFFFULL) // 2MB-aligned for block map
 
-// Dynamic bootstrap allocations carved from usable RAM (keeps .bss well below 0x40080000)
+// Dynamic bootstrap allocations carved from usable RAM
 #define PT_POOL_PAGES           128ULL                       // 512 KB page table bump allocator
 #define KERNEL_STACK_PAGES      16ULL                        // 64 KB initial higher-half kernel stack
 #define KERNEL_STACK_SIZE       (KERNEL_STACK_PAGES * 0x1000ULL)
@@ -229,56 +230,12 @@ static int Boot_FdtStrStartsWith(const UINT8* s, const UINT8* end, const char* p
     return (*prefix == '\0');
 }
 
-// Synchronizes Data Cache (D-Cache) and Instruction Cache (I-Cache) to PoU.
-static void FlushInstructionCache(void* address, UINT64 length) {
-    if (length == 0) return;
-    UINT64 ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINT64 d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINT64 i_stride = 4ULL << (ctr_el0 & 0xF);
-
-    UINT64 start = (UINT64)address;
-    UINT64 end = start + length;
-
-    // 1. Clean Data Cache line-by-line to Point of Unification (PoU)
-    UINT64 addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish" : : : "memory");
-
-    // 2. Invalidate Instruction Cache line-by-line to Point of Unification (PoU)
-    addr = start & ~(i_stride - 1);
-    for (; addr < end; addr += i_stride) {
-        __asm__ __volatile__("ic ivau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish\n\tisb" : : : "memory");
-}
-
-// Cleans Data Cache by Virtual Address to Point of Coherency (PoC) before toggling MMU.
-static void CleanDataCacheToPoC(void* address, UINT64 length) {
-    if (length == 0) return;
-    UINT64 ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINT64 d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINT64 start = (UINT64)address;
-    UINT64 end = start + length;
-    UINT64 addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvac, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb sy" : : : "memory");
-}
-
 
 // ==============================================================================
 // 5. MEMORY MAP BUILDER & DEVICETREE (DTB / FDT) PARSER
 // ==============================================================================
 
-static __attribute__((noreturn)) void MemoryMapFailure(void) {
-    const char* msg = "[FAIL] Stage 2 memory map capacity exhausted\r\n";
+static __attribute__((noreturn)) void BootFailure(const char *msg) {
     volatile UINT32* uart = (volatile UINT32*)0x09000000ULL; // PL011
     for (; *msg; msg++) {
         UINT32 budget = 100000U;
@@ -287,6 +244,10 @@ static __attribute__((noreturn)) void MemoryMapFailure(void) {
         uart[0] = (UINT8)*msg;
     }
     while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
+}
+
+static __attribute__((noreturn)) void MemoryMapFailure(void) {
+    BootFailure("[FAIL] Stage 2 memory map capacity exhausted\r\n");
 }
 
 // Appends a usable RAM region (inward 4KB-aligned so partial pages are never claimed).
@@ -378,27 +339,12 @@ static void ReserveRegion(UINT64 start, UINT64 end, UINT32 type) {
     if (!MarkRegion(start, end, type)) MemoryMapFailure();
 }
 
-// Finds the first 4KB-aligned usable RAM region large enough, preferring the link address.
+// Reserve whole, aligned pages from the usable parts of the firmware map.
 static UINT64 AllocUsableBlock(UINT64 size, UINT32 type, UINT64 preferred) {
-    if (!size || size > ~0xFFFULL) MemoryMapFailure();
-    UINT64 aligned_size = (size + 0xFFFULL) & ~0xFFFULL;
-    UINT64 base = 0;
-    for (UINT64 i = 0; i < mem_map_count; i++) {
-        if (mem_map[i].Type != MEM_USABLE) continue;
-        UINT64 avail = mem_map[i].NumberOfPages * 0x1000ULL;
-        UINT64 start = mem_map[i].PhysicalStart;
-        if (avail < aligned_size) continue;
-        if (preferred >= start && preferred - start <= avail - aligned_size) {
-            base = preferred;
-            break;
-        }
-        if (!base) base = start;
-    }
-    if (base) {
-        ReserveRegion(base, base + aligned_size, type);
-        return base;
-    }
-    while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
+    UINT64 base = boot_find_space(mem_map, mem_map_count, size, 4096, preferred);
+    if (!base) BootFailure("[FAIL] No suitable contiguous RAM for kernel or bootstrap\r\n");
+    ReserveRegion(base, base + size, type);
+    return base;
 }
 
 // Sorts mem_map ascending by PhysicalStart and merges adjacent regions of the same type.
@@ -603,7 +549,7 @@ static int ParseDTB(UINT64 dtb_addr, UINT64* out_dtb_size) {
 
 
 // ==============================================================================
-// 6. HARDWARE DRIVERS & BOOT DISK
+// 6. HARDWARE DRIVERS
 // ==============================================================================
 
 // Configures QEMU Linear RAMFB display device via FW_CFG DMA interface.
@@ -665,13 +611,6 @@ static int SetupRAMFB(UINT64 base_addr, UINT32 width, UINT32 height) {
         return 0;
     }
 
-    return 1;
-}
-
-// QEMU places the boot disk in RAM, outside the bootloader and RAMFB.
-static int ReadDisk(void *disk, UINT32 lba, UINT32 count, void *buffer) {
-    if (lba >= DISK_IMAGE_SIZE / 512 || count > DISK_IMAGE_SIZE / 512 - lba) return 0;
-    boot_copy(buffer, (const UINT8 *)disk + lba * 512, count * 512);
     return 1;
 }
 
@@ -846,27 +785,9 @@ void stage2_main(UINT64 dtb_addr) {
     // ==========================================================================
     // STEP 2: READ METADATA BEFORE CHOOSING A PHYSICAL DESTINATION
     // ==========================================================================
-    BootFat volume;
-    BootReader file;
-    BootPlan plan;
-    if (!fat_open(&volume, ReadDisk, (void *)DISK_IMAGE_BASE_ADDR, DISK_IMAGE_SIZE / 512, &file) ||
-        !boot_plan(&file, EM_AARCH64, &plan)) {
-        while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
-    }
-    UINT64 entry_point = plan.header.e_entry;
-    UINT64 kernel_size = plan.end - plan.base;
-
-    // STEP 3: EXCLUDE ALL LIVE MEMORY BEFORE WRITING ANY PT_LOAD BYTES
-    int ramfb_ready = SetupRAMFB(RAMFB_BASE_ADDR, RAMFB_WIDTH, RAMFB_HEIGHT);
-
-    // Reserve bootloader, disk image, RAMFB (rounded to 2MB block), DTB, and FDT ranges
     UINT64 bootloader_end = ((UINT64)(unsigned long long)_end + 0xFFFULL) & ~0xFFFULL;
     ReserveRegion(RAM_BASE_ADDR, bootloader_end, MEM_BOOTLOADER);
-    ReserveRegion(DISK_IMAGE_BASE_ADDR, DISK_IMAGE_BASE_ADDR + DISK_IMAGE_SIZE, MEM_RESERVED);
 
-    if (ramfb_ready) {
-        ReserveRegion(RAMFB_BASE_ADDR, RAMFB_BASE_ADDR + RAMFB_RESERVED_SIZE, MEM_RESERVED);
-    }
     if (dtb_valid && dtb_size > 0) {
         ReserveRegion(dtb_addr, dtb_addr + dtb_size, MEM_RESERVED);
     }
@@ -874,13 +795,29 @@ void stage2_main(UINT64 dtb_addr) {
         ReserveRegion(rsv_regions[i].start, rsv_regions[i].end, MEM_RESERVED);
     }
 
+    if (boot_find_space(mem_map, mem_map_count, DISK_IMAGE_SIZE, 4096,
+                        DISK_IMAGE_BASE_ADDR) != DISK_IMAGE_BASE_ADDR) {
+        BootFailure("[FAIL] Boot disk is outside usable RAM\r\n");
+    }
+    ReserveRegion(DISK_IMAGE_BASE_ADDR, DISK_IMAGE_BASE_ADDR + DISK_IMAGE_SIZE, MEM_RESERVED);
+    BootRamDisk disk = {(const UINT8 *)DISK_IMAGE_BASE_ADDR, DISK_IMAGE_SIZE / 512};
+    BootFat volume;
+    BootReader file;
+    BootPlan plan;
+    if (!fat_open(&volume, boot_ram_read, &disk, disk.sectors, &file) ||
+        !boot_plan(&file, EM_AARCH64, &plan)) {
+        BootFailure("[FAIL] Invalid boot volume or kernel ELF\r\n");
+    }
+    UINT64 entry_point = plan.header.e_entry;
+    UINT64 kernel_size = plan.end - plan.base;
+
+    // STEP 3: PLACE THE KERNEL AFTER EXCLUDING FIRMWARE AND THE BOOT DISK
     UINT64 kernel_start = AllocUsableBlock(kernel_size, MEM_KERNEL,
                                            RAM_BASE_ADDR + (plan.base - BOOT_KERNEL_BASE));
     UINT64 kernel_end = kernel_start + kernel_size;
     if (!boot_load(&file, &plan, (void *)kernel_start, kernel_size)) {
-        while (1) CPU_DISABLE_INTERRUPTS_AND_HALT();
+        BootFailure("[FAIL] Could not load kernel segments\r\n");
     }
-    FlushInstructionCache((void *)kernel_start, kernel_size);
 
     // STEP 4: ALLOCATE PAGE TABLES, STACK AND POPULATE BOOTINFO
     // One additional leaf table for each 2 MiB covered by the kernel.
@@ -892,6 +829,12 @@ void stage2_main(UINT64 dtb_addr) {
     UINT64 stack_base     = bootstrap_base + pool_size;
     boot_zero((void*)stack_base, KERNEL_STACK_SIZE);
 
+    // Allocate whole 2 MiB blocks for the optional display, after essential RAM.
+    UINT64 ramfb_base = boot_find_space(mem_map, mem_map_count, RAMFB_RESERVED_SIZE,
+                                        0x200000, RAMFB_PREFERRED);
+    int ramfb_ready = ramfb_base && SetupRAMFB(ramfb_base, RAMFB_WIDTH, RAMFB_HEIGHT);
+    if (ramfb_ready) ReserveRegion(ramfb_base, ramfb_base + RAMFB_RESERVED_SIZE, MEM_RESERVED);
+
     SortAndCoalesceMemoryMap();
 
     boot_zero(&boot_info, sizeof(BootInfo));
@@ -902,7 +845,7 @@ void stage2_main(UINT64 dtb_addr) {
     boot_info.KernelPhysicalBase = kernel_start;
 
     if (ramfb_ready) {
-        boot_info.Framebuffer.BaseAddress = RAMFB_BASE_ADDR;
+        boot_info.Framebuffer.BaseAddress = ramfb_base;
         boot_info.Framebuffer.BufferSize  = RAMFB_SIZE;
         boot_info.Framebuffer.Width       = RAMFB_WIDTH;
         boot_info.Framebuffer.Height      = RAMFB_HEIGHT;
@@ -928,7 +871,7 @@ void stage2_main(UINT64 dtb_addr) {
 
     // 2. Map RAMFB framebuffer as Normal Non-Cacheable before general RAM mapping
     if (ramfb_ready) {
-        MapRange2MB_AA64(l0_low, l0_hhdm, RAMFB_BASE_ADDR, RAMFB_RESERVED_SIZE, AA64_ATTR_NORMAL_NC, 1);
+        MapRange2MB_AA64(l0_low, l0_hhdm, ramfb_base, RAMFB_RESERVED_SIZE, AA64_ATTR_NORMAL_NC, 1);
     }
 
     // 3. Map all discovered RAM regions (plus explicit bootstrap/kernel backing) as Normal WB
@@ -949,7 +892,8 @@ void stage2_main(UINT64 dtb_addr) {
     }
 
     // Clean newly written tables, kernel stack, and handoff metadata to PoC before enabling MMU
-    CleanDataCacheToPoC((void*)g_pt_pool_base, pool_size + KERNEL_STACK_SIZE);
+    CleanDataCacheToPoC((void*)g_pt_pool_base, g_pt_pool_used * 4096);
+    CleanDataCacheToPoC((void*)stack_base, KERNEL_STACK_SIZE);
     CleanDataCacheToPoC((void*)kernel_start, kernel_end - kernel_start);
     CleanDataCacheToPoC((void*)&boot_info, sizeof(BootInfo));
     CleanDataCacheToPoC((void*)mem_map, mem_map_count * sizeof(MemoryDescriptor));

@@ -34,8 +34,9 @@ def build(output, kernel, bios=None, efi=None):
     # Allow for both FAT copies, reserved area and cluster rounding.
     payload = kernel.stat().st_size + (efi.stat().st_size if efi else 0)
     mib = max(64, (payload + payload // 32 + MIB - 1) // MIB + 2)
-    if not bios and not efi and mib > 160:
-        raise ValueError("virt boot disk would overlap RAMFB")
+    # Both direct machines use 2 GiB and place the volume at RAM + 64 MiB.
+    if not bios and not efi and mib > 2048 - 64:
+        raise ValueError("Boot image does not fit in the configured virt RAM")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         image = Path(tmp) / "boot.img"
         with image.open("wb") as disk:

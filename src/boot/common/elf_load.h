@@ -5,10 +5,6 @@
 #include <bootinfo.h>
 #include <elf.h>
 
-// Match the kernel's link window and leave VMM_KSTACK_GUARD unmapped.
-#define BOOT_KERNEL_BASE  0xFFFFFFFF80000000ULL
-#define BOOT_KERNEL_LIMIT 0xFFFFFFFF90000000ULL
-
 // Access words only at natural alignment, including with the ARM MMU off.
 typedef __UINTPTR_TYPE__ BootWord __attribute__((may_alias));
 
