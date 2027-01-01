@@ -53,8 +53,10 @@ and refuses conflicting live chains.
 | `make check-host` | Host tests including jLibC, CPU profiles and the modeled storage controller |
 | `make run DATA_IMAGE=build/linux.img` | Attach an extra disk read-only. See the [ext2 walkthrough](docs/storage.md#read-an-ext2-volume). |
 | `make check-ext2` | Test the read-only driver and optionally run against volumes made by `mke2fs` |
+| `make check-boot` | Test the shared ELF reader and fragmented, truncated and cyclic FAT32 files on the host |
+| `make check-boot-qemu` | Report kernel read sizes and boot large images through VirtIO BIOS, AArch64 virt and RV64 virt |
 | `make check-system` | Test normal boot, FAT32 persistence, ext2 transfers, package identification and recovery on three QEMU targets |
-| `make check-uefi` | Install with OVMF and AAVMF, then read the same temporary roots through BIOS and Arm virt |
+| `make check-uefi` | Test large kernels with OVMF and AAVMF, plus installation and restart through BIOS and Arm virt |
 | `make check` | Host checks, normal boot checks and debug serial suites on all three architectures |
 
 See the [FAT32 guide](docs/fat32.md) for disk selection, recovery and limits,
@@ -212,21 +214,57 @@ Run `make` or `make help` to see the available commands. Use `make all` to build
 | AArch64 QEMU `virt` | `make arm64` | `make run-arm64` | `make debug-arm64` | `disk_arm64.img` |
 | RV64 QEMU `virt` | `make riscv64` | `make run-riscv64` | `make debug-riscv64` | `disk_riscv64.img` |
 
-The BIOS path expects the first hard disk (BIOS drive `0x80`) to be the primary IDE master. Stage 1 reads stage 2 from reserved FAT32 sectors 8 through 71. The build enforces the 32 KiB limit. Stage 2 follows the FAT chain to read `KRNL64.ELF`.
+### How the boot image is loaded
+
+All five paths use the same [ELF64 reader](src/boot/common/elf_load.h).
+It checks the CPU, file bounds, segment order and executable entry point
+before allocating memory. It reads `PT_LOAD` data into the final pages and
+zeros BSS and padding. No temporary copy of the complete file is needed.
+The mapped span must fit in contiguous usable RAM and end before the
+[kernel stack guard](src/include/bootinfo.h) at `0xFFFFFFFF90000000`.
+
+- **BIOS** uses INT 13h extensions (EDD) on the drive supplied in `DL`.
+  [Stage 1](src/boot/bios/stage1.asm) reads the linked size of stage 2
+  starting at sector 8. The 16-bit code stays below 64 KiB. The complete
+  stage may occupy `0x7E00` through `0x5FFFF` (705 sectors, 352.5 KiB).
+  The next 64 KiB hold the EDD transfer buffer. This layout requires
+  576 KiB of conventional memory. The [loader](src/boot/bios/loader.c)
+  checks E820 before writing the kernel and transfers up to 127 sectors per call.
+- **UEFI** uses the firmware file protocol to seek to each segment.
+  Firmware allocates one contiguous range for the kernel.
+- **AArch64 and RV64 virt** reserve the bootloader, disk, device tree
+  and firmware ranges before choosing a destination. The kernel and optional
+  framebuffer can move if their preferred addresses are busy. QEMU loads
+  stage 2 separately via `-kernel`.
+
+[Boot volumes](tools/boot_image.py) start at 64 MiB and grow with the payload.
+The virt disk starts 64 MiB into guest RAM. BIOS and virt use the
+[shared FAT32 reader](src/boot/common/fat.h) with 512-byte sectors. It
+checks cluster chains and groups contiguous reads. The writable root disk
+has a separate layout and is untouched by boot image builds.
+
+`make check-boot-qemu` reports bytes requested from each kernel ELF and
+models BIOS transfer counts on the generated image. These counts measure
+I/O volume. Firmware, storage and emulator speed also affect elapsed time.
+The tests move executable code beyond 34 MiB, extend the last load by
+7 MiB of file-backed data and require a working user shell.
+The BIOS case also puts live stage 2 code past the first 64 KiB and boots
+with a VirtIO drive. Both direct virt cases extend BSS to force relocation
+of the kernel and framebuffer.
 
 The older i386 BIOS target lives on [legacy/x86-32bit](https://github.com/JemeRC/jOS/tree/legacy/x86-32bit).
 
 ### Tools by target
 
-All image builds use `make`, `clang`, `ld.lld`, `lld-link`, `dd`, `mkfs.fat` and `mcopy`. The Windows probe uses Clang and LLD to build a local import library without the Windows SDK. Additional tools depend on the boot path.
+All image builds use `make`, `clang`, `ld.lld`, `lld-link`, Python 3, `mkfs.fat` and `mcopy`. The Windows probe uses Clang and LLD to build a local import library without the Windows SDK. Additional tools depend on the boot path.
 
 | Target | Additional build tools | QEMU and firmware |
 | --- | --- | --- |
 | `bios-64` | `nasm` | `qemu-system-x86_64` |
 | `efi` | `mmd` | `qemu-system-x86_64` with OVMF |
 | `efi-aa64` | `mmd` | `qemu-system-aarch64` with AAVMF, RAMFB and GTK display support |
-| `arm64` | `llvm-objcopy` | `qemu-system-aarch64` with RAMFB |
-| `riscv64` | `llvm-objcopy` | `qemu-system-riscv64` with RAMFB and the Sstc timer extension |
+| `arm64` | — | `qemu-system-aarch64` with RAMFB |
+| `riscv64` | — | `qemu-system-riscv64` with RAMFB and the Sstc timer extension |
 
 The two direct-boot `virt` targets load a stage-two ELF and place a FAT image in guest RAM. Use the corresponding run target to supply both files at the addresses the bootloader expects.
 

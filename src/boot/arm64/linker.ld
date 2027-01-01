@@ -63,6 +63,5 @@ SECTIONS
     . = ALIGN(0x1000);
     _end = .;
 
-    /* Guard against overwriting the kernel physical load address (0x40080000) */
-    ASSERT(_end <= 0x40080000, "ARM64 bootloader exceeds kernel load address (0x40080000)")
+    ASSERT(_end <= 0x44000000, "Bootloader overlaps the RAM disk")
 }

@@ -20,6 +20,10 @@
 // BootInfo structure version.
 #define JOS_BOOT_VERSION 1U
 
+// Shared kernel link window. The first page after it guards the kernel stack.
+#define BOOT_KERNEL_BASE  0xFFFFFFFF80000000ULL
+#define BOOT_KERNEL_LIMIT 0xFFFFFFFF90000000ULL
+
 
 // ==============================================================================
 // 1. FUNDAMENTAL DATA TYPES

@@ -9,7 +9,7 @@
 // ==============================================================================
 
 #include <efi_internal.h>
-#include <elf.h>
+#include "../common/elf_load.h"
 #include <bootinfo.h>
 
 // ==============================================================================
@@ -49,8 +49,6 @@
 
 // Higher-half virtual memory layout (48-bit VA; shared by x86_64 and AArch64).
 #define HHDM_OFFSET             0xFFFF800000000000ULL
-#define KERNEL_HH_BASE          0xFFFFFFFF80000000ULL
-#define KERNEL_HH_LIMIT         0xFFFFFFFFFFFFF000ULL
 
 // UEFI AllocatePages allocation type constants.
 #define EFI_ALLOCATE_ANY_PAGES  0
@@ -100,21 +98,17 @@ void EFI_Print(EFI_SYSTEM_TABLE *SystemTable, CHAR16 *String) {
     SystemTable->ConsoleOut->OutputString(SystemTable->ConsoleOut, String);
 }
 
-// Low-level memory copy helper (equivalent to standard memcpy).
-void EFI_Memcpy(void *Destination, const void *Source, UINTN Size) {
-    UINT8 *Dest = (UINT8*)Destination;
-    const UINT8 *Src = (const UINT8*)Source;
-    for (UINTN i = 0; i < Size; i++) {
-        Dest[i] = Src[i];
+// Firmware can complete a short read successfully. Require forward progress.
+static int ReadKernel(void *ctx, UINT64 offset, void *dst, UINT32 size) {
+    EFI_FILE_PROTOCOL *file = ctx;
+    if (EFI_ERROR(file->SetPosition(file, offset))) return 0;
+    while (size) {
+        UINTN got = size;
+        if (EFI_ERROR(file->Read(file, &got, dst)) || !got || got > size) return 0;
+        dst = (UINT8 *)dst + got;
+        size -= (UINT32)got;
     }
-}
-
-// Low-level memory initialization helper (equivalent to standard memset).
-void EFI_Memset(void *Destination, UINT8 Value, UINTN Size) {
-    UINT8 *Dest = (UINT8*)Destination;
-    for (UINTN i = 0; i < Size; i++) {
-        Dest[i] = Value;
-    }
+    return 1;
 }
 
 // Compares two 128-bit GUID structures for exact equality.
@@ -174,7 +168,7 @@ static UINT64 AllocPageTable(void) {
     }
     UINT64 Page = gPageTablePoolBase + (gPageTablePoolUsed * 0x1000ULL);
     gPageTablePoolUsed++;
-    EFI_Memset((void*)Page, 0, 0x1000ULL);
+    boot_zero((void*)Page, 0x1000ULL);
     return Page;
 }
 
@@ -303,49 +297,7 @@ static void SwitchToHigherHalfX64(UINT64 Pml4Phys, UINT64 StackTopVirt,
 #define AA64_DESC_UXN       (1ULL << 54)    // Unprivileged Execute Never
 #define AA64_ADDR_MASK      0x0000FFFFFFFFF000ULL
 
-// Synchronizes Data Cache (D-Cache) and Instruction Cache (I-Cache) to PoU.
-static void FlushInstructionCache(void* Address, UINTN Length) {
-    if (Length == 0) return;
-    UINTN ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINTN d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINTN i_stride = 4ULL << (ctr_el0 & 0xF);
-
-    UINTN start = (UINTN)Address;
-    UINTN end = start + Length;
-
-    // 1. Clean Data Cache by Virtual Address to Point of Unification (PoU)
-    UINTN addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish" : : : "memory");
-
-    // 2. Invalidate Instruction Cache by Virtual Address to Point of Unification (PoU)
-    addr = start & ~(i_stride - 1);
-    for (; addr < end; addr += i_stride) {
-        __asm__ __volatile__("ic ivau, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb ish\n\tisb" : : : "memory");
-}
-
-// Cleans Data Cache by Virtual Address to Point of Coherency (PoC) so hardware
-// table walks and post-MMU-reset reads observe freshly written data in RAM.
-static void CleanDataCacheToPoC(void* Address, UINTN Length) {
-    if (Length == 0) return;
-    UINTN ctr_el0;
-    __asm__ __volatile__("mrs %0, ctr_el0" : "=r"(ctr_el0));
-
-    UINTN d_stride = 4ULL << ((ctr_el0 >> 16) & 0xF);
-    UINTN start = (UINTN)Address;
-    UINTN end = start + Length;
-    UINTN addr = start & ~(d_stride - 1);
-    for (; addr < end; addr += d_stride) {
-        __asm__ __volatile__("dc cvac, %0" : : "r"(addr) : "memory");
-    }
-    __asm__ __volatile__("dsb sy" : : : "memory");
-}
+#include "../arm64/cache.h"
 
 // Maps a 2 MB block into both TTBR0_EL1 (Identity) and TTBR1_EL1 (HHDM),
 // sharing L2 tables between both translation regimes.
@@ -533,7 +485,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     }
     EFI_Print(SystemTable, L"[OK] Kernel file located.\r\n");
 
-    // Query exact file size to allocate precise buffer space
+    // Bound all reads by the file length reported by the firmware.
     UINTN FileInfoSize = 0;
     EFI_FILE_INFO* FileInfo = 0;
     KernelFile->GetInfo(KernelFile, &gEfiFileInfoId, &FileInfoSize, 0);
@@ -554,103 +506,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         while (1) CPU_HALT();
     }
 
-    UINTN BufferSize = FileInfo->FileSize;
+    BootReader file = {KernelFile, ReadKernel, FileInfo->FileSize};
     SystemTable->BootServices->FreePool(FileInfo);
 
-    // Allocate pool memory and load entire ELF file into RAM
-    void* FileBuffer = 0;
-    Status = SystemTable->BootServices->AllocatePool(EfiLoaderData, BufferSize, &FileBuffer);
-    if (EFI_ERROR(Status) || !FileBuffer) {
-        EFI_Print(SystemTable, L"[FAIL] Could not allocate buffer for Kernel ELF.\r\n");
+    // STEP 2: Allocate the verified span, then read directly into its pages.
+    BootPlan plan;
+    if (!boot_plan(&file, KERNEL_EXPECTED_MACHINE, &plan)) {
+        EFI_Print(SystemTable, L"[FAIL] Invalid or unreadable kernel ELF.\r\n");
         while (1) CPU_HALT();
     }
-
-    UINTN ReadSize = BufferSize;
-    Status = KernelFile->Read(KernelFile, &ReadSize, FileBuffer);
-    if (EFI_ERROR(Status) || ReadSize != BufferSize) {
-        EFI_Print(SystemTable, L"[FAIL] Error reading Kernel ELF into memory.\r\n");
-        while (1) CPU_HALT();
-    }
-    EFI_Print(SystemTable, L"[OK] Kernel loaded into temporary RAM buffer.\r\n");
-
-    // Close file descriptors
-    KernelFile->Close(KernelFile);
-    RootDir->Close(RootDir);
-
-    // ==========================================================================
-    // STEP 2: PARSE ELF HEADERS & RELOCATE INTO CONTIGUOUS PHYSICAL MEMORY
-    // ==========================================================================
-    EFI_Print(SystemTable, L"[INFO] Step 2: Parsing ELF headers...\r\n");
-
-    if (BufferSize < sizeof(Elf64_Ehdr)) {
-        EFI_Print(SystemTable, L"[FAIL] Kernel file is too small to contain an ELF64 header.\r\n");
-        while (1) CPU_HALT();
-    }
-
-    Elf64_Ehdr* ElfHeader = (Elf64_Ehdr*)FileBuffer;
-
-    // Validate ELF64 magic, class, endianness, version, type, and architecture
-    if (ElfHeader->e_ident[EI_MAG0] != ELFMAG0 || ElfHeader->e_ident[EI_MAG1] != ELFMAG1 ||
-        ElfHeader->e_ident[EI_MAG2] != ELFMAG2 || ElfHeader->e_ident[EI_MAG3] != ELFMAG3 ||
-        ElfHeader->e_ident[EI_CLASS] != ELFCLASS64 ||
-        ElfHeader->e_ident[EI_DATA] != ELFDATA2LSB ||
-        ElfHeader->e_ident[EI_VERSION] != EV_CURRENT ||
-        ElfHeader->e_type != ET_EXEC) {
-        EFI_Print(SystemTable, L"[FAIL] Invalid ELF64 executable header.\r\n");
-        while (1) CPU_HALT();
-    }
-
-    if (ElfHeader->e_machine != KERNEL_EXPECTED_MACHINE) {
-        EFI_Print(SystemTable, L"[FAIL] Kernel ELF architecture mismatch.\r\n");
-        while (1) CPU_HALT();
-    }
-
-    if (ElfHeader->e_phnum == 0 || ElfHeader->e_phentsize < sizeof(Elf64_Phdr) ||
-        ElfHeader->e_phoff > BufferSize ||
-        ((UINTN)ElfHeader->e_phnum * ElfHeader->e_phentsize) > (BufferSize - ElfHeader->e_phoff)) {
-        EFI_Print(SystemTable, L"[FAIL] Invalid ELF64 Program Header table.\r\n");
-        while (1) CPU_HALT();
-    }
-
-    // Pass 1: compute the higher-half virtual span covering all PT_LOAD segments
-    UINT64 KernelVirtBase = ~0ULL;
-    UINT64 KernelVirtEnd  = 0;
-
-    for (UINT16 i = 0; i < ElfHeader->e_phnum; i++) {
-        Elf64_Phdr* ProgramHeader = (Elf64_Phdr*)(
-            (UINT8*)FileBuffer + ElfHeader->e_phoff + ((UINTN)i * ElfHeader->e_phentsize));
-
-        if (ProgramHeader->p_type != PT_LOAD || ProgramHeader->p_memsz == 0) continue;
-
-        if (ProgramHeader->p_filesz > ProgramHeader->p_memsz ||
-            ProgramHeader->p_offset > BufferSize ||
-            ProgramHeader->p_filesz > (BufferSize - ProgramHeader->p_offset)) {
-            EFI_Print(SystemTable, L"[FAIL] Corrupted ELF64 PT_LOAD segment.\r\n");
-            while (1) CPU_HALT();
-        }
-
-        if (ProgramHeader->p_vaddr < KERNEL_HH_BASE ||
-            ProgramHeader->p_memsz > (KERNEL_HH_LIMIT - ProgramHeader->p_vaddr)) {
-            EFI_Print(SystemTable, L"[FAIL] Kernel must be linked in higher-half (0xFFFFFFFF80000000+).\r\n");
-            while (1) CPU_HALT();
-        }
-
-        UINT64 SegStart = ProgramHeader->p_vaddr & ~0xFFFULL;
-        UINT64 SegEnd   = (ProgramHeader->p_vaddr + ProgramHeader->p_memsz + 0xFFFULL) & ~0xFFFULL;
-        if (SegStart < KernelVirtBase) KernelVirtBase = SegStart;
-        if (SegEnd > KernelVirtEnd)    KernelVirtEnd  = SegEnd;
-    }
-
-    if (KernelVirtEnd <= KernelVirtBase) {
-        EFI_Print(SystemTable, L"[FAIL] No loadable PT_LOAD segments found.\r\n");
-        while (1) CPU_HALT();
-    }
-
-    EFI_VIRTUAL_ADDRESS EntryPoint = ElfHeader->e_entry;
-    if (EntryPoint < KernelVirtBase || EntryPoint >= KernelVirtEnd) {
-        EFI_Print(SystemTable, L"[FAIL] Kernel entry point lies outside PT_LOAD range.\r\n");
-        while (1) CPU_HALT();
-    }
+    UINT64 KernelVirtBase = plan.base;
+    UINT64 KernelVirtEnd = plan.end;
+    EFI_VIRTUAL_ADDRESS EntryPoint = plan.header.e_entry;
 
     // Allocate one contiguous physical memory block via AllocateAnyPages (avoids firmware collisions)
     UINTN KernelPages = (KernelVirtEnd - KernelVirtBase) / 0x1000ULL;
@@ -662,28 +529,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         while (1) CPU_HALT();
     }
 
-    // Zero entire kernel span so .bss and inter-segment padding are guaranteed zero
-    EFI_Memset((void*)KernelPhysBase, 0, KernelPages * 0x1000ULL);
-
-    // Pass 2: copy PT_LOAD payloads relative to KernelPhysBase
-    for (UINT16 i = 0; i < ElfHeader->e_phnum; i++) {
-        Elf64_Phdr* ProgramHeader = (Elf64_Phdr*)(
-            (UINT8*)FileBuffer + ElfHeader->e_phoff + ((UINTN)i * ElfHeader->e_phentsize));
-
-        if (ProgramHeader->p_type != PT_LOAD || ProgramHeader->p_memsz == 0) continue;
-
-        UINT64 DestPhys = KernelPhysBase + (ProgramHeader->p_vaddr - KernelVirtBase);
-        EFI_Memcpy((void*)DestPhys, (UINT8*)FileBuffer + ProgramHeader->p_offset, ProgramHeader->p_filesz);
-
-        #if defined(__aarch64__) || defined(_M_ARM64)
-            FlushInstructionCache((void*)DestPhys, ProgramHeader->p_memsz);
-        #endif
+    if (!boot_load(&file, &plan, (void *)KernelPhysBase, KernelPages * 4096)) {
+        EFI_Print(SystemTable, L"[FAIL] Could not load kernel segments.\r\n");
+        while (1) CPU_HALT();
     }
-
-    EFI_PHYSICAL_ADDRESS KernelPhysEnd = KernelPhysBase + (KernelPages * 0x1000ULL);
-
-    // Temporary ELF staging buffer is no longer needed
-    SystemTable->BootServices->FreePool(FileBuffer);
+    KernelFile->Close(KernelFile);
+    RootDir->Close(RootDir);
+    EFI_PHYSICAL_ADDRESS KernelPhysEnd = KernelPhysBase + KernelPages * 4096;
     EFI_Print(SystemTable, L"[OK] Kernel relocated for higher-half mapping.\r\n");
 
     // ==========================================================================
@@ -697,7 +549,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         EFI_Print(SystemTable, L"[FAIL] Could not allocate BootInfo structure.\r\n");
         while (1) CPU_HALT();
     }
-    EFI_Memset(boot_info, 0, sizeof(BootInfo));
+    boot_zero(boot_info, sizeof(BootInfo));
     boot_info->Version            = JOS_BOOT_VERSION;
     boot_info->Magic              = JOS_BOOT_MAGIC;
     boot_info->HhdmOffset         = HHDM_OFFSET;
@@ -777,7 +629,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         EFI_Print(SystemTable, L"[FAIL] Could not allocate higher-half kernel stack.\r\n");
         while (1) CPU_HALT();
     }
-    EFI_Memset((void*)KernelStackBase, 0, KERNEL_STACK_PAGES * 0x1000ULL);
+    boot_zero((void*)KernelStackBase, KERNEL_STACK_PAGES * 0x1000ULL);
     EFI_Print(SystemTable, L"[OK] Page table pool and kernel stack reserved.\r\n");
 
     // --- UEFI Memory Map Buffer Preparation ---
@@ -975,7 +827,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         }
 
         // Flush newly written data structures and page tables to PoC before toggling MMU.
-        CleanDataCacheToPoC((void*)gPageTablePoolBase, PAGE_TABLE_POOL_PAGES * 0x1000ULL);
+        CleanDataCacheToPoC((void*)gPageTablePoolBase, gPageTablePoolUsed * 4096);
+        CleanDataCacheToPoC((void*)KernelStackBase, KERNEL_STACK_PAGES * 4096);
         CleanDataCacheToPoC((void*)KernelPhysBase, KernelPages * 0x1000ULL);
         CleanDataCacheToPoC((void*)boot_info, sizeof(BootInfo));
         CleanDataCacheToPoC((void*)UniversalMap, EntryCount * sizeof(MemoryDescriptor));

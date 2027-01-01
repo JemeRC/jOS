@@ -348,6 +348,7 @@ typedef struct {
 typedef EFI_STATUS (EFIAPI *EFI_FILE_OPEN)(struct EFI_FILE_PROTOCOL *This, struct EFI_FILE_PROTOCOL **NewHandle, CHAR16 *FileName, UINT64 OpenMode, UINT64 Attributes);
 typedef EFI_STATUS (EFIAPI *EFI_FILE_CLOSE)(struct EFI_FILE_PROTOCOL *This);
 typedef EFI_STATUS (EFIAPI *EFI_FILE_READ)(struct EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void *Buffer);
+typedef EFI_STATUS (EFIAPI *EFI_FILE_SET_POSITION)(struct EFI_FILE_PROTOCOL *This, UINT64 Position);
 typedef EFI_STATUS (EFIAPI *EFI_FILE_GET_INFO)(struct EFI_FILE_PROTOCOL *This, EFI_GUID *InformationType, UINTN *BufferSize, void *Buffer);
 
 // Protocol interface representing an open file or directory on the disk.
@@ -359,7 +360,7 @@ typedef struct EFI_FILE_PROTOCOL {
     EFI_FILE_READ           Read;
     void*                   Write;
     void*                   GetPosition;
-    void*                   SetPosition;
+    EFI_FILE_SET_POSITION   SetPosition;
     EFI_FILE_GET_INFO       GetInfo;
     void*                   SetInfo;
     void*                   Flush;

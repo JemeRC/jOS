@@ -21,15 +21,15 @@
 // without overlapping HHDM or future low-half user processes.
 
 // Base virtual region where the kernel ELF image resides (0xFFFFFFFF80000000+).
-#define VMM_KERNEL_BASE   0xFFFFFFFF80000000ULL
+#define VMM_KERNEL_BASE   BOOT_KERNEL_BASE
 
 // Unmapped 4 KiB guard page directly below the kernel stack. Because stacks grow
 // downward, any stack overflow immediately triggers a clean Page Fault instead
 // of silently corrupting adjacent memory.
-#define VMM_KSTACK_GUARD  0xFFFFFFFF90000000ULL
+#define VMM_KSTACK_GUARD  BOOT_KERNEL_LIMIT
 
 // Lowest valid virtual page of the guarded kernel stack (just above the guard).
-#define VMM_KSTACK_BASE   0xFFFFFFFF90001000ULL
+#define VMM_KSTACK_BASE   (VMM_KSTACK_GUARD + 4096ULL)
 
 // Number of 4 KiB pages allocated for the initial kernel stack (16 * 4 KiB = 64 KiB).
 #define VMM_KSTACK_PAGES  16ULL

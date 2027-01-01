@@ -1,6 +1,12 @@
 # ==============================================================================
 # VERIFICATION & TESTING TARGETS
 # ==============================================================================
+.PHONY: check-boot check-boot-qemu
+check-boot:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(HOST_CC) $(EXEC_TEST_FLAGS) -O2 tests/boot.c -o $(BUILD_DIR)/tests/boot
+	$(BUILD_DIR)/tests/boot
+
 check-soft-float:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(HOST_CC) $(EXEC_TEST_FLAGS) -O2 -frounding-math -ffp-contract=off -fno-builtin \
@@ -112,7 +118,7 @@ check-abi:
 # Serial diagnostics need the debug binaries. System checks always use a
 # separate release build and fresh temporary disks, never the developer's root.
 check: check-architectures
-check-host: check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec check-fat32 check-ext2
+check-host: check-boot check-soft-float check-cpu check-hard-float check-storage check-foundation check-abi check-exec check-fat32 check-ext2
 	@$(MAKE) -C jLibC test COMPILER="$(HOST_CC)"
 
 ifeq ($(DEBUG),0)
@@ -122,13 +128,21 @@ check-architectures check-shell check-riscv-fp check-fat32-qemu:
 check-uefi: check-efi check-efi-aa64 efi efi-aa64 bios-64 arm64
 	python3 -B tests/uefi_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64 $(UEFI_X64_VM)
 	python3 -B tests/uefi_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64 $(UEFI_AA64_VM)
+	python3 -B tests/boot_smoke.py $(BUILD_DIR) x86_64 $(UEFI_X64_VM)
+	python3 -B tests/boot_smoke.py $(BUILD_DIR) aarch64 $(UEFI_AA64_VM)
 
-check-system: bios-64 arm64 riscv64
+check-boot-qemu: check-boot bios-64 arm64 riscv64
+	$(BUILD_DIR)/tests/boot $(BUILD_DIR)/KRNL64.ELF $(BUILD_DIR)/KRNL64_AA64.ELF $(BUILD_DIR)/KRNL64_RISCV64.ELF --bios $(BUILD_DIR)/disk_bios_64.img
+	python3 -B tests/boot_smoke.py $(BUILD_DIR) x86_64
+	python3 -B tests/boot_smoke.py $(BUILD_DIR) aarch64
+	python3 -B tests/boot_smoke.py $(BUILD_DIR) riscv64
+
+check-system: check-boot-qemu
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_bios_64.img x86_64
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_arm64.img aarch64
 	python3 -B tests/system_smoke.py $(BUILD_DIR)/disk_riscv64.img riscv64
 else
-check-system check-uefi:
+check-system check-uefi check-boot-qemu:
 	@$(MAKE) DEBUG=0 $@
 
 check-fat32-qemu: check-fat32 bios-64 arm64 riscv64

@@ -7,7 +7,9 @@
 ;              Higher-Half page tables, transitions to Long Mode, and jumps.
 ; ==============================================================================
 
-[org 0x7E00]                     ; Set assembly origin to 0x7E00 (where Stage 1 loaded Stage 2)
+section .entry progbits alloc exec nowrite align=16
+global stage2_start, bios_read
+extern bios_load
 BITS 16                          ; Instruct NASM to generate 16-bit real mode instructions
 
 ; Boot Protocol Identifiers (must match src/include/bootinfo.h)
@@ -211,6 +213,12 @@ gdt32_code:
     dq 0x00CF9A000000FFFF                   ; 32-bit Code Segment Descriptor (Base 0, Limit 4GB, Exec/Read)
 gdt32_data:
     dq 0x00CF92000000FFFF                   ; 32-bit Data Segment Descriptor (Base 0, Limit 4GB, Read/Write)
+gdt16_code:
+    dq 0x00009A000000FFFF
+gdt16_data:
+    dq 0x000092000000FFFF
+CODE_SEG_16 equ gdt16_code - gdt32_start
+DATA_SEG_16 equ gdt16_data - gdt32_start
 gdt32_end:
 
 gdt32_descriptor:
@@ -240,20 +248,6 @@ DATA_SEG_64 equ gdt64_data - gdt64_start    ; Offset selector for 64-bit Data se
 ; 32-bit Protected Mode Execution
 ; ==============================================================================
 BITS 32                          ; Instruct NASM to generate 32-bit x86 instructions
-
-; Memory-mapped BIOS Parameter Block (BPB) field offsets located at 0x7C00
-%define BPB_SECTORS_PER_CLUSTER 0x7C0D ; Memory address containing sectors per cluster (1 byte)
-%define BPB_RESERVED_SECTORS    0x7C0E ; Memory address containing reserved sector count (2 bytes)
-%define BPB_FAT_COUNT           0x7C10 ; Memory address containing FAT table count (1 byte)
-%define BPB_HIDDEN_SECTORS      0x7C1C ; Memory address containing hidden sectors count (4 bytes)
-%define BPB_SECTORS_PER_FAT_32  0x7C24 ; Memory address containing FAT size in sectors (4 bytes)
-%define BPB_ROOT_CLUSTER        0x7C2C ; Memory address containing root directory start cluster (4 bytes)
-
-; 32-bit Buffer Addresses (clear of page tables 0x10000-0x17FFF and stack at 0x90000)
-%define FAT_SECTOR_BUF          0x18000  ; 512-byte FAT32 sector cache (0x18000 - 0x181FF)
-%define ROOT_DIR_BUF            0x20000  ; Root directory cluster buffer (up to 64 KB)
-%define STAGING_LOAD_ADDR       0x800000 ; Physical RAM staging buffer (8 MB, clear of 2 MB kernel)
-%define MAX_KERNEL_FILE_SIZE    0x400000 ; Maximum raw ELF64 file size (4 MB)
 
 init_pm32:
     mov ax, DATA_SEG_32          ; Load 32-bit data segment selector offset (0x10) into AX
@@ -310,188 +304,45 @@ init_pm32:
     mov dword [BOOTINFO_ADDR + 64], esi ; Store low 32 bits of BootInfo.RsdpAddress (offset 64)
     mov dword [BOOTINFO_ADDR + 68], 0   ; Clear upper 32 bits of BootInfo.RsdpAddress
 .rsdp_skip:
-
-    ; 1. Validate BPB Geometry & Calculate FAT32 FAT / Data Region Start LBAs
-    movzx eax, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster
-    test eax, eax                             ; Must be non-zero
+    call check_cpu_support
+    cld
+    call bios_load
+    test eax, eax
     jz .fs_error
-    cmp eax, 128                              ; Cap cluster size at 64 KB (fits inside ROOT_DIR_BUF)
-    ja .fs_error
-
-    movzx ebx, byte [BPB_FAT_COUNT]           ; Load total number of FAT tables
-    test ebx, ebx                             ; Must be non-zero
-    jz .fs_error
-
-    mov eax, dword [BPB_SECTORS_PER_FAT_32]   ; Load single FAT size in sectors
-    test eax, eax                             ; Must be non-zero
-    jz .fs_error
-
-    movzx ecx, word [BPB_RESERVED_SECTORS]    ; Load reserved sectors count
-    add ecx, dword [BPB_HIDDEN_SECTORS]       ; Add partition hidden sectors offset
-    mov [fat_start_lba_32], ecx               ; Save starting LBA of primary FAT table
-
-    mul ebx                                   ; Multiply FAT size by FAT count (result in EDX:EAX)
-    add eax, [fat_start_lba_32]               ; Add FAT start LBA (Hidden + Reserved)
-    mov [data_start_lba_32], eax              ; Save calculated Data Region start LBA
-
-    ; 2. Traverse Root Directory Cluster Chain to Locate KRNL64.ELF
-    mov eax, dword [BPB_ROOT_CLUSTER]         ; Load starting cluster of root directory
-    and eax, 0x0FFFFFFF                       ; Mask upper 4 reserved bits per FAT32 spec
-    cmp eax, 2                                ; Data clusters start at index 2
-    jb .fs_error
-
-    mov dword [root_budget], 1024
-.root_cluster_loop:
-    dec dword [root_budget]
-    js .fs_error
-    mov [current_cluster_32], eax             ; Save active root directory cluster index
-
-    ; Convert cluster number to physical LBA
-    sub eax, 2                                ; Subtract cluster 0 and 1 offset
-    movzx ebx, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster
-    mul ebx                                   ; Multiply cluster offset by sectors per cluster
-    add eax, [data_start_lba_32]              ; Add Data Region base LBA
-
-    ; Read active root directory cluster into ROOT_DIR_BUF
-    movzx ecx, byte [BPB_SECTORS_PER_CLUSTER] ; Sector count = one full cluster
-    mov edi, ROOT_DIR_BUF                     ; Destination buffer address
-    call ata_lba_read                         ; Read directory cluster from disk
-    jc .fs_error
-
-    ; Scan all 32-byte directory entries in this cluster
-    cld                                       ; Ensure forward string comparison direction
-    mov edi, ROOT_DIR_BUF                     ; Point EDI to first entry in buffer
-    mov esi, kernel_filename                  ; Point ESI to target 8.3 filename string
-    movzx ecx, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster
-    shl ecx, 4                                ; Multiply by 16 entries per 512-byte sector
-
-.search_kernel:
-    mov al, byte [edi]                        ; Inspect first byte of directory entry
-    test al, al                               ; 0x00 marks end of directory entries
-    jz .fs_error
-    cmp al, 0xE5                              ; 0xE5 marks a deleted entry
-    je .search_next
-    mov al, byte [edi + 11]                   ; Read FAT32 attribute byte
-    cmp al, 0x0F                              ; 0x0F marks a Long File Name (LFN) entry
-    je .search_next
-    test al, 0x18                             ; Skip volume labels (0x08) and subdirectories (0x10)
-    jnz .search_next
-
-    push ecx                                  ; Preserve entry loop counter
-    push edi                                  ; Preserve current directory entry pointer
-    push esi                                  ; Preserve target filename pointer
-
-    mov ecx, 11                               ; Compare 11 bytes (8.3 filename format)
-    repe cmpsb                                ; Compare [ESI] and [EDI]
-
-    pop esi                                   ; Restore target filename pointer
-    pop edi                                   ; Restore current directory entry pointer
-    pop ecx                                   ; Restore entry loop counter
-    je .kernel_found                          ; Exact filename match found
-
-.search_next:
-    add edi, 32                               ; Advance to next 32-byte FAT directory entry
-    loop .search_kernel                       ; Repeat for remaining entries in current cluster
-
-    ; Advance to next cluster in root directory FAT32 chain
-    mov eax, [current_cluster_32]             ; Reload active directory cluster
-    call fat32_next_cluster                   ; Look up next cluster in FAT (CF=1 on EOC)
-    jc .fs_error                              ; Reached end of root directory without finding kernel
-    jmp .root_cluster_loop                    ; Scan next root directory cluster
-
-.kernel_found:
-    ; 3. Extract Starting Cluster & File Size of KRNL64.ELF
-    movzx eax, word [edi + 0x14]              ; Read high 16 bits of starting cluster
-    shl eax, 16                               ; Shift into upper word of EAX
-    mov ax, word [edi + 0x1A]                 ; Read low 16 bits of starting cluster
-    and eax, 0x0FFFFFFF                       ; Mask reserved upper 4 bits
-    cmp eax, 2                                ; Validate starting cluster >= 2
-    jb .fs_error
-
-    mov edx, dword [edi + 0x1C]               ; Read exact file size in bytes (offset 0x1C)
-    test edx, edx                             ; Reject empty kernel file
-    jz .fs_error
-    cmp edx, MAX_KERNEL_FILE_SIZE             ; Guard staging buffer against overflow (4 MB max)
-    ja .fs_error
-    mov [kernel_file_size_32], edx            ; Save total file size for ELF64 validation
-    mov [kernel_remaining_32], edx            ; Initialize remaining byte counter
-
-    ; 4. Follow FAT32 Cluster Chain to Load Entire ELF64 File into STAGING_LOAD_ADDR
-    mov [current_cluster_32], eax             ; Save first file cluster
-    mov edi, STAGING_LOAD_ADDR                ; Point destination to 8 MB staging buffer
-    movzx esi, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster
-    shl esi, 9                                ; Convert to bytes per cluster (sectors * 512)
-
-.load_kernel_loop:
-    mov eax, [current_cluster_32]             ; Load active file cluster
-    sub eax, 2                                ; Subtract cluster 0 and 1 offset
-    movzx ebx, byte [BPB_SECTORS_PER_CLUSTER] ; Load sectors per cluster
-    mul ebx                                   ; Compute cluster sector offset (clobbers EDX:EAX)
-    add eax, [data_start_lba_32]              ; Add Data Region base LBA
-
-    ; Calculate sectors to read from this cluster: min(ceil(remaining / 512), sectors_per_cluster)
-    mov ecx, [kernel_remaining_32]            ; Load remaining unread bytes
-    add ecx, 511                              ; Round up to whole 512-byte sectors
-    shr ecx, 9                                ; Divide by 512
-    movzx ebx, byte [BPB_SECTORS_PER_CLUSTER] ; Load cluster size in sectors
-    cmp ecx, ebx                              ; Clamp sector count to one cluster
-    jbe .read_kernel_chunk
-    mov ecx, ebx
-
-.read_kernel_chunk:
-    call ata_lba_read                         ; Stream ECX sectors from LBA EAX into [EDI]
-    jc .fs_error
-
-    add edi, esi                              ; Advance destination pointer by bytes per cluster
-    mov edx, [kernel_remaining_32]            ; Reload remaining bytes
-    cmp edx, esi                              ; Check if final cluster has been read
-    jbe .kernel_loaded                        ; Entire kernel file loaded into staging buffer
-    sub edx, esi                              ; Subtract full cluster size from remaining bytes
-    mov [kernel_remaining_32], edx            ; Save updated remaining byte count
-
-    mov eax, [current_cluster_32]             ; Reload active file cluster
-    call fat32_next_cluster                   ; Follow FAT32 chain to next cluster
-    jc .fs_error                              ; Unexpected EOC before reaching file_size bytes
-    mov [current_cluster_32], eax             ; Save next cluster index
-    jmp .load_kernel_loop                     ; Continue loading next cluster
-
-.kernel_loaded:
-    ; 5. Verify CPU Hardware Capability for 64-bit Long Mode Support
-    call check_cpu_support                    ; Execute CPUID validation subroutines
 
     ; 6. Construct 64-bit Page Tables (Identity 4GB + HHDM 4GB + Higher-Half Kernel)
-    ; Allocated at 0x10000-0x17FFF (32 KB = 8192 dwords), clear of BootInfo at 0x5000
-    mov edi, 0x10000                          ; Set destination address for PML4 at 0x10000
+    ; Allocated at 0x70000-0x77FFF (32 KB = 8192 dwords), clear of BootInfo at 0x5000
+    mov edi, 0x70000                          ; Set destination address for PML4 at 0x70000
     mov cr3, edi                              ; Write PML4 physical base address into Control Register 3 (CR3)
     xor eax, eax                              ; Clear EAX to 0 for memory clearing loop
-    mov ecx, 8192                             ; Clear 8192 dwords (32 KB: 0x10000-0x17FFF)
+    mov ecx, 8192                             ; Clear 8192 dwords (32 KB: 0x70000-0x77FFF)
     rep stosd                                 ; Zero out memory allocated for all page table levels
 
     ; Configure PML4 entries:
-    ;   PML4[0]   -> PDPT_LOW  (0x11000): Identity map 0x0000000000000000 + 0..4GB
-    ;   PML4[256] -> PDPT_HHDM (0x17000): Direct map   0xFFFF800000000000 + 0..4GB
-    ;   PML4[511] -> PDPT_HH   (0x16000): Kernel map   0xFFFFFFFF80000000 + 0..1GB
-    mov dword [0x10000 + 0 * 8],   0x11003    ; Present + Writable
-    mov dword [0x10000 + 256 * 8], 0x17003    ; Present + Writable (HHDM base)
-    mov dword [0x10000 + 511 * 8], 0x16003    ; Present + Writable (Kernel higher-half)
+    ;   PML4[0]   -> PDPT_LOW  (0x71000): Identity map 0x0000000000000000 + 0..4GB
+    ;   PML4[256] -> PDPT_HHDM (0x77000): Direct map   0xFFFF800000000000 + 0..4GB
+    ;   PML4[511] -> PDPT_HH   (0x76000): Kernel map   0xFFFFFFFF80000000 + 0..1GB
+    mov dword [0x70000 + 0 * 8],   0x71003    ; Present + Writable
+    mov dword [0x70000 + 256 * 8], 0x77003    ; Present + Writable (HHDM base)
+    mov dword [0x70000 + 511 * 8], 0x76003    ; Present + Writable (Kernel higher-half)
 
     ; Configure lower PDPT entries to identity map the full 4GB physical memory space
-    mov dword [0x11000 + 0 * 8], 0x12003      ; PDPT_LOW[0] -> PD0 at 0x12000 (0GB - 1GB)
-    mov dword [0x11000 + 1 * 8], 0x13003      ; PDPT_LOW[1] -> PD1 at 0x13000 (1GB - 2GB)
-    mov dword [0x11000 + 2 * 8], 0x14003      ; PDPT_LOW[2] -> PD2 at 0x14000 (2GB - 3GB)
-    mov dword [0x11000 + 3 * 8], 0x15003      ; PDPT_LOW[3] -> PD3 at 0x15000 (3GB - 4GB, includes VBE VRAM)
+    mov dword [0x71000 + 0 * 8], 0x72003      ; PDPT_LOW[0] -> PD0 at 0x72000 (0GB - 1GB)
+    mov dword [0x71000 + 1 * 8], 0x73003      ; PDPT_LOW[1] -> PD1 at 0x73000 (1GB - 2GB)
+    mov dword [0x71000 + 2 * 8], 0x74003      ; PDPT_LOW[2] -> PD2 at 0x74000 (2GB - 3GB)
+    mov dword [0x71000 + 3 * 8], 0x75003      ; PDPT_LOW[3] -> PD3 at 0x75000 (3GB - 4GB, includes VBE VRAM)
 
     ; Configure HHDM PDPT entries sharing the same 4GB Page Directories (PD0-PD3)
-    mov dword [0x17000 + 0 * 8], 0x12003      ; PDPT_HHDM[0] -> PD0 (HHDM + 0GB - 1GB)
-    mov dword [0x17000 + 1 * 8], 0x13003      ; PDPT_HHDM[1] -> PD1 (HHDM + 1GB - 2GB)
-    mov dword [0x17000 + 2 * 8], 0x14003      ; PDPT_HHDM[2] -> PD2 (HHDM + 2GB - 3GB)
-    mov dword [0x17000 + 3 * 8], 0x15003      ; PDPT_HHDM[3] -> PD3 (HHDM + 3GB - 4GB)
+    mov dword [0x77000 + 0 * 8], 0x72003      ; PDPT_HHDM[0] -> PD0 (HHDM + 0GB - 1GB)
+    mov dword [0x77000 + 1 * 8], 0x73003      ; PDPT_HHDM[1] -> PD1 (HHDM + 1GB - 2GB)
+    mov dword [0x77000 + 2 * 8], 0x74003      ; PDPT_HHDM[2] -> PD2 (HHDM + 2GB - 3GB)
+    mov dword [0x77000 + 3 * 8], 0x75003      ; PDPT_HHDM[3] -> PD3 (HHDM + 3GB - 4GB)
 
     ; Configure higher-half kernel PDPT without creating alias entries
-    mov dword [0x16000 + 510 * 8], 0x12003    ; PDPT_HH[510] (0xFFFFFFFF80000000) -> PD0 (0 - 1GB)
+    mov dword [0x76000 + 510 * 8], 0x72003    ; PDPT_HH[510] (0xFFFFFFFF80000000) -> PD0 (0 - 1GB)
 
     ; Populate 4 Page Directory tables with 2MB huge page entries
-    mov edi, 0x12000                          ; Point EDI to first Page Directory table base at 0x12000
+    mov edi, 0x72000                          ; Point EDI to first Page Directory table base at 0x72000
     mov eax, 0x00000083                       ; Entry template: Base 0x0, Present(1) + Write(2) + HugePage(0x80)
     mov ecx, 2048                             ; Loop count: 2048 entries * 2MB = 4GB total memory mapped
 .map_pd_loop:
@@ -530,7 +381,7 @@ init_pm32:
 
 
 ; ==============================================================================
-; Hardware Capability Checks, RSDP Checksum, FAT32 Chain & ATA Driver (32-bit)
+; Hardware Capability Checks, RSDP Checksum and BIOS EDD Reads (32-bit)
 ; ==============================================================================
 verify_rsdp_checksum:
     push ecx                                  ; Preserve ECX register on stack
@@ -544,52 +395,6 @@ verify_rsdp_checksum:
     pop edx                                   ; Restore EDX without modifying EFLAGS
     pop ecx                                   ; Restore ECX without modifying EFLAGS
     ret                                       ; Return with checksum validity in ZF
-
-; Looks up the next cluster in the FAT32 allocation table using a 1-sector cache.
-; Input:  EAX = current cluster index (2..0x0FFFFFF6)
-; Output: EAX = next cluster index (masked to 28 bits), CF=0 if valid, CF=1 on EOC/invalid
-fat32_next_cluster:
-    push ebx                                  ; Preserve EBX
-    push ecx                                  ; Preserve ECX
-    push edx                                  ; Preserve EDX
-    push edi                                  ; Preserve EDI
-
-    shl eax, 2                                ; Byte offset inside FAT table (cluster * 4)
-    mov edx, eax                              ; Copy offset to EDX
-    and edx, 0x1FF                            ; Byte offset inside 512-byte FAT sector (0..508)
-    shr eax, 9                                ; Sector offset inside FAT table (offset / 512)
-    add eax, [fat_start_lba_32]               ; Compute absolute LBA of FAT sector
-
-    cmp eax, [cached_fat_lba_32]              ; Check if target FAT sector is already cached
-    je .fat_cache_hit                         ; Skip disk read if cache matches
-
-    mov ecx, 1                                ; Read exactly 1 sector (512 bytes)
-    mov edi, FAT_SECTOR_BUF                   ; Destination cache buffer address
-    call ata_lba_read                         ; Load FAT sector from disk (preserves EAX)
-    jc .fat_done
-    mov [cached_fat_lba_32], eax              ; Update cached FAT sector LBA
-
-.fat_cache_hit:
-    mov eax, dword [FAT_SECTOR_BUF + edx]     ; Read 32-bit FAT32 entry
-    and eax, 0x0FFFFFFF                       ; Mask reserved upper 4 bits
-
-    cmp eax, 2                                ; Cluster indices 0 and 1 are invalid in a chain
-    jb .fat_eoc                               ; Stop traversal
-    cmp eax, 0x0FFFFFF7                       ; 0x0FFFFFF7 = bad cluster, >= 0x0FFFFFF8 = EOC
-    jae .fat_eoc                              ; Signal end-of-chain / stop
-
-    clc                                       ; Valid next cluster in EAX (CF = 0)
-    jmp .fat_done
-
-.fat_eoc:
-    stc                                       ; Signal end-of-chain / invalid link (CF = 1)
-
-.fat_done:
-    pop edi                                   ; Restore EDI (preserves CF)
-    pop edx                                   ; Restore EDX (preserves CF)
-    pop ecx                                   ; Restore ECX (preserves CF)
-    pop ebx                                   ; Restore EBX (preserves CF)
-    ret
 
 check_cpu_support:
     pushfd                                    ; Push 32-bit EFLAGS register onto stack
@@ -622,136 +427,78 @@ check_cpu_support:
     hlt                                       ; Halt processor execution
     jmp $                                     ; Infinite loop trap
 
-ata_lba_read:
-    pushad                                    ; Save all 32-bit general-purpose registers
-    cld                                       ; Clear direction flag for string operations
-.read_loop:
-    push ecx                                  ; Save remaining sector count
-    push eax                                  ; Save current LBA address
-    push edi                                  ; Save destination memory address
+; cdecl bios_read(UINT64 lba, UINT32 count). All real-mode code and
+; state stay below 64 KiB. Return to the caller's flat stack after INT 13h.
+bios_read:
+    pushad
+    mov [saved_esp], esp
+    mov eax, [esp + 36]
+    mov [packet_lba], eax
+    mov eax, [esp + 40]
+    mov [packet_lba + 4], eax
+    mov ax, [esp + 44]
+    mov [packet_count], ax
+    jmp CODE_SEG_16:leave_pm
 
-    mov ebx, eax                              ; Copy LBA address to EBX
-    cmp eax, 0x0FFFFFFF                       ; ATA LBA28
-    ja .read_error
-    shr eax, 24                               ; Extract top 4 bits of LBA (bits 24-27)
-    or al, 0xE0                               ; Set LBA mode bit and master drive flag
-    mov dx, 0x1F6                             ; Port 0x1F6: Drive / Head Register
-    out dx, al                                ; Send drive selection and top LBA bits
+BITS 16
+leave_pm:
+    mov ax, DATA_SEG_16
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, ~1
+    mov cr0, eax
+    jmp 0:real_read
+real_read:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00
+    mov dl, [drive_number]
+    mov si, packet
+    mov ah, 0x42
+    sti
+    int 0x13
+    cli
+    setnc byte [cs:read_ok]
+    xor ax, ax
+    mov ds, ax
+    lgdt [gdt32_descriptor]
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp dword CODE_SEG_32:resume_pm
 
-    mov al, 1                                 ; Set read count to 1 sector per loop iteration
-    mov dx, 0x1F2                             ; Port 0x1F2: Sector Count Register
-    out dx, al                                ; Send sector count to port
-
-    mov eax, ebx                              ; Restore original LBA address from EBX
-    mov dx, 0x1F3                             ; Port 0x1F3: LBA Low Register (bits 0-7)
-    out dx, al                                ; Send low byte of LBA
-
-    shr eax, 8                                ; Shift LBA right by 8 bits
-    mov dx, 0x1F4                             ; Port 0x1F4: LBA Mid Register (bits 8-15)
-    out dx, al                                ; Send middle byte of LBA
-
-    shr eax, 8                                ; Shift LBA right by 8 bits
-    mov dx, 0x1F5                             ; Port 0x1F5: LBA High Register (bits 16-23)
-    out dx, al                                ; Send high byte of LBA
-
-    mov dx, 0x1F7                             ; Port 0x1F7: Command Register
-    mov al, 0x20                              ; Command 0x20: Read Sectors with retry
-    out dx, al                                ; Issue read command to disk controller
-
-    in al, dx                                 ; Wait for controller state stabilization
-    in al, dx
-    in al, dx
-    in al, dx
-
-    mov ebp, 1000000
-.wait_ready:
-    in al, dx
-    test al, 0x80                             ; Ignore other bits while BSY
-    jnz .retry
-    test al, 0x21                             ; ERR or device fault
-    jnz .read_error
-    test al, 0x08                             ; DRQ
-    jnz .transfer
-.retry:
-    dec ebp
-    jnz .wait_ready
-    jmp .read_error
-
-.transfer:
-    mov ecx, 256                              ; Set count to 256 words (512 bytes per sector)
-    mov dx, 0x1F0                             ; Port 0x1F0: Data Register
-    rep insw                                  ; Read words from port DX into [EDI] buffer
-
-    pop edi                                   ; Restore destination memory address
-    pop eax                                   ; Restore current LBA address
-    pop ecx                                   ; Restore remaining sector count
-
-    add edi, 512                              ; Increment destination pointer by 512 bytes
-    inc eax                                   ; Increment LBA address to next sector
-    dec ecx                                   ; Decrement remaining sector count
-    jnz .read_loop                            ; Continue loop if sectors remain to be read
-
+BITS 32
+resume_pm:
+    mov ax, DATA_SEG_32
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, [saved_esp]
     popad
-    clc
+    cld
+    movzx eax, word [packet_count]
+    cmp eax, [esp + 12]
+    sete al
+    and al, [read_ok]
+    movzx eax, al
     ret
 
-.read_error:
-    ; Report the failed sector via COM1 even after VBE graphics mode starts.
-    mov esi, ata_message
-.message:
-    lodsb
-    test al, al
-    jz .sector
-    call .putc
-    jmp .message
-.sector:
-    mov ecx, 8
-.digit:
-    rol ebx, 4
-    mov eax, ebx
-    and eax, 15
-    mov al, [hex_digits + eax]
-    call .putc
-    loop .digit
-    mov al, 13
-    call .putc
-    mov al, 10
-    call .putc
-    pop edi
-    pop eax
-    pop ecx
-    popad
-    stc
-    ret
-
-.putc:
-    mov ah, al
-    mov dx, 0x3FD
-    mov ebp, 10000
-.tx_wait:
-    in al, dx
-    test al, 0x20
-    jnz .send
-    dec ebp
-    jnz .tx_wait
-    ret
-.send:
-    mov dx, 0x3F8
-    mov al, ah
-    out dx, al
-    ret
-
-ata_message         db 'jOS stage 2: ATA read failed at LBA 0x', 0
-hex_digits          db '0123456789ABCDEF'
-root_budget         dd 0
-fat_start_lba_32    dd 0                      ; Primary FAT starting LBA (Hidden + Reserved)
-data_start_lba_32   dd 0                      ; Data Region starting LBA
-cached_fat_lba_32   dd 0xFFFFFFFF             ; Currently cached FAT sector LBA (invalid sentinel)
-current_cluster_32  dd 0                      ; Active cluster index during FAT32 chain traversal
-kernel_file_size_32 dd 0                      ; Exact KRNL64.ELF size in bytes from directory entry
-kernel_remaining_32 dd 0                      ; Remaining bytes to load from kernel cluster chain
-kernel_filename     db KRNL64_FILE_MACRO      ; Target kernel filename injected via Makefile
-
+align 4
+saved_esp dd 0
+packet:
+    db 0x10, 0
+packet_count dw 0
+    dw 0, 0x6000
+packet_lba dq 0
+read_ok db 0
 
 ; ==============================================================================
 ; 64-bit Long Mode Execution
@@ -769,129 +516,7 @@ init_lm64:
     mov fs, ax                                ; Update FS segment register
     mov gs, ax                                ; Update GS segment register
     mov ss, ax                                ; Update Stack Segment (SS) register
-    mov rsp, 0x90000                          ; Initialize temporary 16-byte aligned stack at 576KB mark
-
-    ; 12. Validate ELF64 Header (matches src/include/elf.h constants)
-    mov rbx, STAGING_LOAD_ADDR                ; Load staging buffer base address into RBX
-    mov r15d, dword [rel kernel_file_size_32] ; Zero-extend loaded file size into 64-bit R15
-    cmp r15, 64                               ; Ensure buffer covers sizeof(Elf64_Ehdr) (64 bytes)
-    jb .elf_error
-    cmp dword [rbx], 0x464C457F               ; Check 4-byte ELF magic identifier (\x7F 'E' 'L' 'F')
-    jne .elf_error                            ; Halt if staging buffer does not contain an ELF binary
-    cmp byte [rbx + 4], 2                     ; Check e_ident[EI_CLASS] == ELFCLASS64 (2)
-    jne .elf_error                            ; Halt if binary is not 64-bit
-    cmp byte [rbx + 5], 1                     ; Check e_ident[EI_DATA] == ELFDATA2LSB (1)
-    jne .elf_error                            ; Halt if binary is not little-endian
-    cmp byte [rbx + 6], 1                     ; Check e_ident[EI_VERSION] == EV_CURRENT (1)
-    jne .elf_error                            ; Halt if ELF header version is unexpected
-    cmp word [rbx + 0x10], 2                  ; Check e_type == ET_EXEC (2)
-    jne .elf_error                            ; Halt if binary is not an executable ELF
-    cmp word [rbx + 0x12], 62                 ; Check e_machine == EM_X86_64 (62)
-    jne .elf_error                            ; Halt if binary targets a different CPU architecture
-
-    ; 13. Extract Entry Point Address & Validate Program Header Table Metadata
-    mov r12, qword [rbx + 0x18]               ; Save kernel execution entry point (e_entry) into R12
-    mov r13, qword [rbx + 0x20]               ; Read Program Header Table file offset (e_phoff)
-    cmp r13, r15                              ; Ensure e_phoff lies inside loaded file
-    ja .elf_error
-    movzx rcx, word [rbx + 0x38]              ; Load total number of Program Headers (e_phnum) into RCX
-    test rcx, rcx                             ; Verify at least one Program Header is present
-    jz .elf_error
-    movzx r10, word [rbx + 0x36]              ; Load Program Header entry size (e_phentsize) into R10
-    cmp r10, 56                               ; Verify entry size >= sizeof(Elf64_Phdr) (56 bytes)
-    jb .elf_error
-    mov rax, rcx                              ; Compute e_phnum * e_phentsize with overflow check
-    mul r10
-    test rdx, rdx                             ; Reject 64-bit overflow
-    jnz .elf_error
-    mov rdx, r15                              ; Compute remaining bytes after e_phoff
-    sub rdx, r13
-    cmp rax, rdx                              ; Ensure Program Header Table fits inside file buffer
-    ja .elf_error
-
-    lea rsi, [rbx + r13]                      ; Point RSI to first Program Header entry
-    mov r14, -1                               ; Track lowest page-aligned physical PT_LOAD base in R14
-
-    ; 14. Parse ELF64 Program Headers and Relocate PT_LOAD Segments
-.parse_ph_loop:
-    cmp dword [rsi], 1                        ; Check if program header type is PT_LOAD (1)
-    jne .next_ph                              ; Skip non-loadable segments
-
-    cmp qword [rsi + 0x28], 0                 ; Check if p_memsz (offset 0x28) is zero
-    je .next_ph                               ; Skip empty loadable segments
-
-    mov rax, qword [rsi + 0x20]               ; Load p_filesz (offset 0x20) into RAX
-    cmp rax, qword [rsi + 0x28]               ; Verify p_filesz <= p_memsz
-    ja .elf_error                             ; Halt on corrupted segment dimensions
-
-    mov rdx, qword [rsi + 0x08]               ; Load p_offset (offset 0x08) into RDX
-    cmp rdx, r15                              ; Verify p_offset <= file_size
-    ja .elf_error
-    mov r8, r15                               ; Compute file_size - p_offset
-    sub r8, rdx
-    cmp rax, r8                               ; Verify p_filesz <= file_size - p_offset
-    ja .elf_error
-
-    ; Determine target physical loading address (p_paddr with fallback to p_vaddr)
-    mov rdi, qword [rsi + 0x18]               ; Read physical target load address (p_paddr at offset 0x18)
-    test rdi, rdi                             ; Check if explicit physical address was provided
-    jnz .has_paddr                            ; Jump if p_paddr is non-zero
-    mov rdi, qword [rsi + 0x10]               ; Fallback to virtual load address (p_vaddr at offset 0x10)
-.has_paddr:
-
-    ; Translate higher-half virtual addresses to physical RAM addresses
-    mov rax, 0xFFFFFFFF80000000               ; Load kernel-text higher-half base offset (-2 GB)
-    cmp rdi, rax                              ; Check if address is >= 0xFFFFFFFF80000000
-    jae .sub_hh_offset                        ; Subtract -2 GB higher-half offset if matched
-    mov rax, HHDM_OFFSET                      ; Load direct-map higher-half base offset
-    cmp rdi, rax                              ; Check if address is >= 0xFFFF800000000000
-    jb .is_phys                               ; Already a low physical address; skip translation
-.sub_hh_offset:
-    sub rdi, rax                              ; Translate virtual address to physical RAM address
-.is_phys:
-
-    ; Track lowest page-aligned physical base for BootInfo.KernelPhysicalBase
-    mov rax, rdi                              ; Copy destination physical address
-    and rax, -4096                            ; Align down to 4 KB page boundary
-    cmp rax, r14                              ; Unsigned compare against current minimum
-    jae .not_lowest_seg
-    mov r14, rax                              ; Record new lowest physical kernel address
-.not_lowest_seg:
-
-    add rdx, rbx                              ; Compute source pointer inside staging buffer
-
-    push rcx                                  ; Preserve outer Program Header loop counter
-    push rsi                                  ; Preserve current Program Header pointer
-
-    mov rcx, qword [rsi + 0x20]               ; Load segment file byte count (p_filesz at offset 0x20)
-    mov rsi, rdx                              ; Set RSI source pointer to segment data in staging buffer
-    cld                                       ; Ensure forward copying direction
-    rep movsb                                 ; Copy segment bytes from staging buffer to destination RAM
-
-    ; Zero-out uninitialized segment data (BSS section)
-    pop rsi                                   ; Restore current Program Header pointer
-    mov rcx, qword [rsi + 0x28]               ; Load segment memory size (p_memsz at offset 0x28)
-    sub rcx, qword [rsi + 0x20]               ; Compute BSS byte size (p_memsz - p_filesz)
-    jbe .no_bss                               ; Skip zeroing if p_memsz <= p_filesz
-
-    xor al, al                                ; Clear AL to 0 (fill byte)
-    rep stosb                                 ; Zero-fill remaining BSS space right after copied data
-
-.no_bss:
-    pop rcx                                   ; Restore outer Program Header loop counter
-
-.next_ph:
-    add rsi, r10                              ; Advance RSI pointer by e_phentsize bytes
-    dec rcx                                   ; Decrement remaining Program Header counter
-    jnz .parse_ph_loop                        ; Repeat for remaining Program Headers
-
-    cmp r14, -1                               ; Ensure at least one PT_LOAD segment was loaded
-    je .elf_error
-
-    ; 15. Populate Higher-Half BootInfo Fields
-    mov rax, HHDM_OFFSET                      ; Higher-Half Direct Map offset (0xFFFF800000000000)
-    mov qword [BOOTINFO_ADDR + 112], rax      ; Set BootInfo.HhdmOffset (offset 112)
-    mov qword [BOOTINFO_ADDR + 120], r14      ; Set BootInfo.KernelPhysicalBase (offset 120)
+    mov r12, [0x5100]                         ; Validated ELF entry saved by bios_load
 
     ; 16. Switch Stack & BootInfo Pointer to HHDM and Call Kernel (RSP % 16 == 8 on entry)
     mov rsp, HHDM_OFFSET + 0x90000            ; Move 16-byte aligned stack into HHDM
@@ -902,8 +527,3 @@ init_lm64:
     cli                                       ; Disable interrupts if kernel unexpectedly returns
     hlt                                       ; Halt processor execution
     jmp .kernel_returned                      ; Infinite fallback trap loop
-
-.elf_error:
-    cli                                       ; Disable interrupts on ELF validation failure
-    hlt                                       ; Halt processor execution
-    jmp $                                     ; Infinite trap loop
